@@ -990,6 +990,271 @@ function toMaster(b,seed){const {R:ramps,used}=autoRamps(b),pal=b.pal.slice(),R=
   for(const [k,n] of Object.entries(ramps)){R[k]=[];for(let j=0;j<n;j++){pal.push(shadeHex(b.pal[k],j,n));R[k].push(pal.length-1)}}
   return{id:b.id,name:b.name,master:true,baseN:b.pal.length,pal,ramps:R,seed,used,draw(c){b.draw.call(this,c)}}}
 SCENES.forEach((sc,i)=>{if(sc.lazy){sc.master=true;return}SCENES[i]=toMaster(sc,101+i)});
+/* ===== Láminas con contorno negro (estilo libro para colorear): cada zona queda cerrada por la línea ===== */
+const IP={
+  rect:(x,y,w,h)=>{const p=new Path2D();p.rect(x,y,w,h);return p},
+  rr:(x,y,w,h,r)=>{const p=new Path2D();p.moveTo(x+r,y);p.arcTo(x+w,y,x+w,y+h,r);p.arcTo(x+w,y+h,x,y+h,r);p.arcTo(x,y+h,x,y,r);p.arcTo(x,y,x+w,y,r);p.closePath();return p},
+  circ:(x,y,r)=>{const p=new Path2D();p.arc(x,y,r,0,TAU);return p},
+  ell:(x,y,rx,ry,a=0)=>{const p=new Path2D();p.ellipse(x,y,rx,ry,a,0,TAU);return p},
+  ring:(x,y,R,r)=>{const p=new Path2D();p.arc(x,y,R,0,TAU);p.moveTo(x+r,y);p.arc(x,y,r,0,TAU,true);return p},
+  poly:(a,open)=>{const p=new Path2D();p.moveTo(a[0],a[1]);for(let i=2;i<a.length;i+=2)p.lineTo(a[i],a[i+1]);if(!open)p.closePath();return p},
+  q:(x0,y0,cx,cy,x1,y1)=>{const p=new Path2D();p.moveTo(x0,y0);p.quadraticCurveTo(cx,cy,x1,y1);return p},
+  smooth:(a,open)=>{const n=a.length/2,p=new Path2D(),G=i=>{i=open?Math.max(0,Math.min(n-1,i)):(i+n)%n;return[a[2*i],a[2*i+1]]};p.moveTo(a[0],a[1]);
+    for(let i=0;i<(open?n-1:n);i++){const A=G(i-1),B=G(i),C=G(i+1),D=G(i+2);p.bezierCurveTo(B[0]+(C[0]-A[0])/6,B[1]+(C[1]-A[1])/6,C[0]-(D[0]-B[0])/6,C[1]-(D[1]-B[1])/6,C[0],C[1])}
+    if(!open)p.closePath();return p},
+  // borde de pelaje o nube: n mechones redondeados alrededor de una elipse
+  fluff:(cx,cy,rx,ry,n,amp,rot=0,ph=0)=>{const p=new Path2D(),M=n*12,co=Math.cos(rot),si=Math.sin(rot);
+    for(let i=0;i<=M;i++){const t=i/M,a=t*TAU+ph,s=1-amp+amp*Math.pow(Math.abs(Math.sin(n*Math.PI*t)),0.55),x=Math.cos(a)*rx*s,y=Math.sin(a)*ry*s,X=cx+x*co-y*si,Y=cy+x*si+y*co;i?p.lineTo(X,Y):p.moveTo(X,Y)}
+    p.closePath();return p},
+  petal:(x,y,a,len,w,round=0)=>{const k=0.85+round*0.25,m=0.75+round*0.35,co=Math.cos(a),si=Math.sin(a),T=(u,v)=>[x+u*co-v*si,y+u*si+v*co],p=new Path2D();
+    p.moveTo(x,y);p.bezierCurveTo(...T(len*0.25,-w),...T(len*k,-w*m),...T(len,0));p.bezierCurveTo(...T(len*k,w*m),...T(len*0.25,w),x,y);p.closePath();return p},
+  star:(x,y,R,r,n,rot=-Math.PI/2)=>{const a=[];for(let k=0;k<2*n;k++){const d=k%2?r:R,t=rot+k*Math.PI/n;a.push(x+d*Math.cos(t),y+d*Math.sin(t))}return IP.poly(a)},
+  heart:(x,y,s)=>{const p=new Path2D();p.moveTo(x,y+s*0.45);p.bezierCurveTo(x-s*0.95,y-s*0.15,x-s*0.4,y-s*0.85,x,y-s*0.32);p.bezierCurveTo(x+s*0.4,y-s*0.85,x+s*0.95,y-s*0.15,x,y+s*0.45);p.closePath();return p},
+  wave:(y0,amp,f,ph,amp2=0)=>{const p=new Path2D();p.moveTo(-10,S+10);for(let x=-10;x<=S+10;x+=10)p.lineTo(x,y0+amp*Math.sin(x*f+ph)+amp2*Math.sin(x*f*2.7+ph*1.3));p.lineTo(S+10,S+10);p.closePath();return p},
+  wedge:(x,y,r,a0,a1)=>{const p=new Path2D();p.moveTo(x,y);p.arc(x,y,r,a0,a1);p.closePath();return p}
+};
+// dibuja el relleno en c y la tinta en ic; lo que se pinta encima borra la tinta que tapa
+function inkKit(c,ic,pal,lw=6){ic.strokeStyle=ic.fillStyle='#000';ic.lineJoin=ic.lineCap='round';
+  const k={
+    f(i){c.fillStyle=pal[i];return k},
+    put(p,ln=true,w){c.fill(p);ic.save();ic.globalCompositeOperation='destination-out';ic.fill(p);ic.restore();if(ln){ic.lineWidth=w||lw;ic.stroke(p)}return k},
+    line(p,w){ic.lineWidth=w||lw*0.7;ic.stroke(p);return k},
+    ink(p){ic.fill(p);return k},
+    clip(p){c.save();ic.save();c.clip(p);ic.clip(p);return k},
+    unclip(){c.restore();ic.restore();return k}};
+  return k}
+function inkScene(id,name,pal,art,lw=6){return{id,name,pal,art,lw,inky:true,master:true,k:pal.length,
+  draw(c){const W=c.canvas.width,H=c.canvas.height,iv=document.createElement('canvas');iv.width=W;iv.height=H;const ic=iv.getContext('2d');ic.setTransform(c.getTransform());
+    c.save();art(inkKit(c,ic,pal,lw));c.restore();c.save();c.setTransform(1,0,0,1,0,0);c.drawImage(iv,0,0);c.restore()}}}
+// zonas = áreas cerradas por la tinta; color = el que más ocupa cada área
+function buildInk(sc){const W=S,N=W*W;
+  const cv=document.createElement('canvas');cv.width=cv.height=W;const c=cv.getContext('2d',{willReadFrequently:true});
+  const iv=document.createElement('canvas');iv.width=iv.height=W;const ic=iv.getContext('2d',{willReadFrequently:true});
+  sc.art(inkKit(c,ic,sc.pal,sc.lw));
+  const d=new Uint32Array(c.getImageData(0,0,W,W).data.buffer),ia=ic.getImageData(0,0,W,W).data,ink=new Uint8Array(N);
+  for(let i=0;i<N;i++)ink[i]=ia[i*4+3]>100?1:0;
+  const pal=sc.pal.map(hex2rgb),P=pal.length,exact=new Map();pal.forEach((p,i)=>exact.set(rgb32(p),i));
+  const stack=new Int32Array(N),c1=cc(ink,W,W,stack),n1=c1.n,isInk=new Uint8Array(n1),votes=new Int32Array(n1*P),area=new Int32Array(n1),first=new Int32Array(n1).fill(-1);
+  for(let i=0;i<N;i++){const r=c1.reg[i];if(ink[i]){isInk[r]=1;continue}area[r]++;if(first[r]<0)first[r]=i;const v=exact.get(d[i]);if(v!==undefined)votes[r*P+v]++}
+  const id=new Int32Array(n1).fill(-1),rc0=[],va=[];let m=0;
+  for(let r=0;r<n1;r++){if(isInk[r])continue;let b=-1,bv=0;for(let j=0;j<P;j++)if(votes[r*P+j]>bv){bv=votes[r*P+j];b=j}
+    if(b<0){const v=d[first[r]],R=v&255,G=v>>8&255,B=v>>16&255;let bd=1e9;for(let j=0;j<P;j++){const q=pal[j],dd=(q[0]-R)**2+(q[1]-G)**2+(q[2]-B)**2;if(dd<bd){bd=dd;b=j}}}
+    id[r]=m++;rc0.push(b);va.push(area[r])}
+  // la tinta se reparte entre las zonas vecinas (la más cercana)
+  const out=new Int32Array(N).fill(-1),q=stack;let qh=0,qt=0;
+  for(let i=0;i<N;i++)if(!ink[i])out[i]=id[c1.reg[i]];
+  for(let i=0;i<N;i++){if(!ink[i])continue;const x=i%W;let l=-1;
+    if(x>0&&!ink[i-1])l=out[i-1];else if(x<W-1&&!ink[i+1])l=out[i+1];else if(i>=W&&!ink[i-W])l=out[i-W];else if(i<N-W&&!ink[i+W])l=out[i+W];
+    if(l>=0){out[i]=l;q[qt++]=i}}
+  while(qh<qt){const p=q[qh++],x=p%W,l=out[p];
+    if(x>0&&out[p-1]<0){out[p-1]=l;q[qt++]=p-1}if(x<W-1&&out[p+1]<0){out[p+1]=l;q[qt++]=p+1}
+    if(p>=W&&out[p-W]<0){out[p-W]=l;q[qt++]=p-W}if(p<N-W&&out[p+W]<0){out[p+W]=l;q[qt++]=p+W}}
+  for(let i=0;i<N;i++)if(out[i]<0)out[i]=0;
+  const minA=sc.minA||140;let {reg,n,rc}=merge(out,m,Uint8Array.from(rc0),r=>va[r]<minA,W,W);
+  const t=reg.slice();for(let i=0;i<N;i++)if(ink[i])t[i]=-1;
+  const dt=distT(t,W,W);for(let i=0;i<N;i++)if(ink[i])dt[i]=0;
+  return packScene(W,W,reg,n,rc,maxPer(reg,n,dt),pal,ink,[30,27,36])}
+
+/* --- motivos --- */
+// bichón maltés sentado, de frente. o: colores {w,c,dk,wh,pk,acc,acc2,gold,tg,sc,ht} y opciones {hat,scarf,tongue}
+function bichon(k,x,y,s,o){const P=IP,u=v=>v*s,L=4.5,hy=y-u(195);
+  k.f(o.c).put(P.fluff(x+u(205),y+u(140),u(82),u(62),8,0.18,-0.6));
+  for(const g of [-1,1]){k.f(o.c).put(P.fluff(x+g*u(158),y+u(250),u(100),u(88),9,0.12,0,g));k.f(o.w).put(P.ell(x+g*u(192),y+u(338),u(46),u(24)))}
+  k.f(o.w).put(P.fluff(x,y+u(150),u(215),u(200),17,0.08,0,0.3));
+  for(const g of [-1,1])k.f(o.c).put(P.fluff(x+g*u(135),y+u(165),u(52),u(100),7,0.16,g*0.3));
+  for(const g of [-1,1]){const lx=x+g*u(70);k.f(o.w).put(P.fluff(lx,y+u(240),u(62),u(120),9,0.1,0,g)).put(P.ell(lx,y+u(350),u(66),u(33)));
+    for(const dx of [-18,18])k.line(P.poly([lx+u(dx),y+u(332),lx+u(dx),y+u(360)],true),L)}
+  k.f(o.w).put(P.fluff(x,y+u(70),u(140),u(110),11,0.14,0,0.2));
+  for(const g of [-1,1])k.line(P.q(x+g*u(40),y+u(90),x+g*u(55),y+u(130),x+g*u(35),y+u(160)),L);
+  if(o.scarf){k.f(o.sc).put(P.ell(x,y+u(10),u(160),u(52)));
+    const A=[x+u(40),y+u(25)],B=[x+u(118),y+u(30)],C=[x+u(132),y+u(215)],D=[x+u(52),y+u(210)],lp=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+    k.f(o.sc).put(P.poly([...A,...B,...C,...D]));
+    for(const [t0,t1] of [[0.28,0.44],[0.6,0.76]])k.f(o.acc).put(P.poly([...lp(A,D,t0),...lp(B,C,t0),...lp(B,C,t1),...lp(A,D,t1)]));
+    for(let i=0;i<5;i++){const p=lp(D,C,(i+0.5)/5);k.line(P.poly([p[0],p[1]+u(4),p[0]+u(5),p[1]+u(32)],true),L)}}
+  else{k.f(o.acc).put(P.ell(x,y+u(8),u(150),u(46)));k.f(o.gold).put(P.circ(x,y+u(70),u(26)))}
+  k.f(o.w).put(P.fluff(x,hy,u(205),u(190),19,0.075,0,0.1));
+  if(!o.hat){k.f(o.w).put(P.fluff(x,hy-u(190),u(78),u(50),8,0.18));
+    const by=hy-u(200);k.f(o.acc2).put(P.petal(x,by,Math.PI+0.3,u(74),u(34),1)).put(P.petal(x,by,-0.3,u(74),u(34),1));k.f(o.acc).put(P.circ(x,by,u(18)))}
+  for(const g of [-1,1]){const ex=x+g*u(205),ey=hy+u(95);
+    k.f(o.c).put(P.fluff(ex,ey,u(70),u(185),13,0.13,-g*0.12,g));
+    for(const dd of [-26,4,32])k.line(P.q(ex+u(dd),ey-u(115),ex+u(dd)+g*u(16),ey,ex+u(dd)+g*u(6),ey+u(115)),3.5)}
+  if(o.hat){const p=new Path2D(),b=hy-u(165);p.moveTo(x-u(150),b);p.quadraticCurveTo(x-u(40),b-u(300),x+u(250),b-u(215));p.quadraticCurveTo(x+u(110),b-u(170),x+u(150),b);p.closePath();
+    k.f(o.ht).put(p);k.f(o.wh).put(P.fluff(x,b,u(178),u(50),13,0.16)).put(P.fluff(x+u(258),b-u(210),u(46),u(46),9,0.2))}
+  k.f(o.c).put(P.ell(x,hy+u(80),u(94),u(62)));
+  for(const g of [-1,1]){const ex=x+g*u(80),ey=hy-u(5);
+    k.f(o.dk).put(P.circ(ex,ey,u(31)));k.f(o.wh).put(P.circ(ex-u(10),ey-u(11),u(11)),true,3);
+    k.line(P.q(ex-u(30),ey-u(52),ex,ey-u(66),ex+u(30),ey-u(52)),L);
+    k.f(o.pk).put(P.ell(x+g*u(118),hy+u(64),u(22),u(14)),true,3)}
+  const ny=hy+u(52);k.f(o.dk).put(P.smooth([x-u(34),ny-u(14),x+u(34),ny-u(14),x,ny+u(24)]));k.f(o.wh).put(P.ell(x-u(10),ny-u(5),u(13),u(8)),true,3);
+  const my=ny+u(24);
+  if(o.tongue!==false){k.f(o.tg).put(P.smooth([x-u(20),my+u(22),x+u(20),my+u(22),x+u(18),my+u(46),x,my+u(56),x-u(18),my+u(46)]),true,L);k.line(P.poly([x,my+u(28),x,my+u(44)],true),3)}
+  k.line(P.poly([x,my,x,my+u(20)],true),L).line(P.q(x,my+u(20),x-u(22),my+u(36),x-u(46),my+u(18)),L).line(P.q(x,my+u(20),x+u(22),my+u(36),x+u(46),my+u(18)),L)}
+function daisy(k,x,y,r,n,pc,cc,ph=0,w=0.2){for(let i=0;i<n;i++){const a=ph+i/n*TAU;k.f(pc).put(IP.petal(x,y,a,r,r*w,1))}k.f(cc).put(IP.circ(x,y,r*0.3))}
+function tulip(k,x,y,h,c1,c2,l1,l2){const P=IP,t=y-h;k.f(l1).put(P.rr(x-9,t,18,h,8));
+  k.f(l2).put(P.petal(x,y-6,-Math.PI/2-0.5,h*0.55,20)).put(P.petal(x,y-6,-Math.PI/2+0.5,h*0.5,18));
+  k.f(c1).put(P.smooth([x,t+14,x-46,t-30,x-44,t-104,x-16,t-74,x,t-114,x+16,t-74,x+44,t-104,x+46,t-30]));
+  k.f(c2).put(P.smooth([x,t+8,x-24,t-40,x,t-106,x+24,t-40]))}
+function leaf(k,x,y,a,len,w,col){k.f(col).put(IP.petal(x,y,a,len,w));k.line(IP.poly([x,y,x+Math.cos(a)*len*0.8,y+Math.sin(a)*len*0.8],true),3.5)}
+function butterfly(k,x,y,s,c1,c2,dk){const P=IP;
+  for(const g of [-1,1]){k.f(c1).put(P.petal(x,y-4*s,-Math.PI/2+g*1.05,64*s,34*s,1)).put(P.petal(x,y+8*s,Math.PI/2-g*0.9,48*s,26*s,1));
+    k.f(c2).put(P.circ(x+g*36*s,y-30*s,11*s),true,4).put(P.circ(x+g*24*s,y+30*s,8*s),true,4);
+    k.line(P.q(x,y-26*s,x+g*10*s,y-56*s,x+g*26*s,y-66*s),3.5)}
+  k.f(dk).put(P.ell(x,y+4*s,7*s,32*s))}
+function rose(k,x,y,r,c1,c2,c3){const P=IP;for(let i=0;i<6;i++){const a=i/6*TAU+0.3;k.f(i%2?c1:c3).put(P.petal(x,y,a,r,r*0.55,1))}
+  k.f(c1).put(P.circ(x,y,r*0.64));k.f(c2).put(P.circ(x+r*0.07,y-r*0.06,r*0.45));k.f(c1).put(P.circ(x-r*0.03,y+r*0.02,r*0.25));
+  k.line(P.q(x-r*0.2,y+r*0.1,x-r*0.05,y-r*0.3,x+r*0.22,y-r*0.05),4).line(P.q(x+r*0.42,y-r*0.3,x+r*0.5,y+r*0.15,x+r*0.2,y+r*0.48),4)}
+function gift(k,x,y,w,h,c,rb){const P=IP;k.f(c).put(P.rect(x,y,w,h)).put(P.rect(x-8,y-26,w+16,30));
+  k.f(rb).put(P.rect(x+w/2-13,y-26,26,h+26)).put(P.petal(x+w/2,y-26,-Math.PI/2-0.8,54,22,1)).put(P.petal(x+w/2,y-26,-Math.PI/2+0.8,54,22,1)).put(P.circ(x+w/2,y-28,13))}
+function pine(k,x,b,h,w,c1,c2,sn,tr){const P=IP;k.f(tr).put(P.rect(x-w*0.1,b-h*0.14,w*0.2,h*0.16));
+  for(let i=0;i<4;i++){const t=i/4,yb=b-h*0.1-t*h*0.7,ww=w*(1-t*0.66),ht=h*0.36,tri=P.poly([x,yb-ht,x-ww,yb,x+ww,yb]);k.f(i%2?c2:c1).put(tri);
+    if(sn!=null){k.clip(tri);k.f(sn).put(P.fluff(x,yb,ww*1.02,ht*0.22,7,0.35));k.unclip();k.line(tri)}}}
+function peakCap(k,col,px,py,ax,ay,bx,by,t=0.32){const L=[px+(ax-px)*t,py+(ay-py)*t],R=[px+(bx-px)*t,py+(by-py)*t];
+  k.f(col).put(IP.poly([px,py,...R,px+(R[0]-px)*0.5,R[1]+24,px,R[1]-2,px+(L[0]-px)*0.5,L[1]+22,...L]))}
+
+const INK_SCENES=[
+inkScene('bichon-jardin','Bichón en el jardín',
+  ['#cfe9f7','#ffd86b','#ffe9a8','#f8fbff','#b7dba0','#8fca7e','#6db36a','#4f9a5a','#f4ead8','#fffcf6','#f1e6d6','#3a2e2c','#f6a9b8','#e2576b','#ef8f9c','#f2c14e','#b88ce0','#f7c948','#f4a259','#e85d75','#5aa469','#8fd18b','#7fb3f0','#4b6fc4','#d9cbb5','#ffffff','#b98d62'],
+  k=>{const P=IP,r=rng(1201),hz=x=>700+45*Math.sin(x*0.0042+0.6)+12*Math.sin(x*0.0042*2.7+0.78);
+    k.f(0).put(P.rect(0,0,S,S),false);
+    for(let i=0;i<12;i++){const a=i/12*TAU+0.13;k.f(i%2?2:1).put(P.petal(215+Math.cos(a)*112,215+Math.sin(a)*112,a,92,28,1))}
+    k.f(1).put(P.circ(215,215,112));k.f(2).put(P.circ(215,215,70));
+    for(const [x,y,w,h] of [[700,190,170,62],[1260,300,210,74],[480,420,120,44],[1010,470,130,46]])k.f(3).put(P.fluff(x,y,w,h,7,0.28,0,Math.PI));
+    k.f(4).put(P.wave(700,45,0.0042,0.6,12));
+    for(const [x,rr] of [[170,58],[320,46],[1180,54],[1440,64]]){const ty=hz(x);k.f(24).put(P.rect(x-9,ty-50,18,62));k.f(20).put(P.fluff(x,ty-50-rr*0.6,rr,rr*0.9,8,0.12))}
+    k.f(5).put(P.wave(800,30,0.0055,2.1,8));
+    k.f(8).put(P.rect(-10,875,S+20,30)).put(P.rect(-10,950,S+20,30));
+    for(let x=-30;x<S;x+=96)k.f(8).put(P.poly([x,1020,x,858,x+36,818,x+72,858,x+72,1020]));
+    for(const [x,y,w,h] of [[190,1010,230,90],[1420,1010,240,95]])k.f(21).put(P.fluff(x,y,w,h,9,0.2,0,Math.PI));
+    k.f(6).put(P.wave(1010,14,0.006,0.4,6));
+    k.f(7).put(P.wave(1450,22,0.005,1.7,8));
+    for(let i=0;i<40;i++){const x=r()*S,y=1070+r()*510;k.line(P.q(x,y,x-4,y-14,x-16,y-24),3.5).line(P.q(x,y,x+1,y-16,x+2,y-30),3.5).line(P.q(x,y,x+5,y-13,x+16,y-21),3.5)}
+    tulip(k,90,1330,230,19,13,20,21);tulip(k,200,1285,270,16,12,20,21);tulip(k,310,1350,200,18,1,20,21);
+    tulip(k,1330,1320,240,13,19,20,21);tulip(k,1445,1275,280,16,12,20,21);tulip(k,1550,1340,210,19,18,20,21);
+    daisy(k,120,1450,62,12,25,17);daisy(k,275,1495,56,12,25,18,0.2);daisy(k,430,1440,48,5,12,17,0,0.45);
+    daisy(k,1290,1470,58,12,25,17,0.1);daisy(k,1480,1480,62,12,25,18);daisy(k,1150,1540,46,5,16,17,0.3,0.45);
+    {const x=1150,y=1395,R=64;k.f(13).put(P.circ(x,y,R));for(let i=0;i<6;i++)if(i%2)k.f(i%4===1?25:15).put(P.wedge(x,y,R,i/6*TAU,(i+1)/6*TAU));k.f(25).put(P.circ(x,y,14))}
+    bichon(k,800,1040,1.1,{w:9,c:10,dk:11,wh:25,pk:12,acc:13,acc2:12,gold:15,tg:14});
+    butterfly(k,1330,620,1.1,22,23,11);butterfly(k,560,600,0.9,18,1,11);
+  }),
+inkScene('bichon-navidad','Bichón navideño',
+  ['#f4e4cc','#ead2b0','#c89466','#ad7b50','#fff6e8','#8a5a3b','#2c3d6e','#40548c','#ffffff','#ffe9a6','#2f7a4e','#3f9660','#5db277','#7a4a2a','#f5c54a','#d93b46','#4b7fd8','#9b6bd6','#4fb3a9','#f29a4a','#c44552','#efc77e','#fffcf6','#f1e6d6','#3a2e2c','#f6a9b8','#ef8f9c','#3a9a6a','#b64a5a'],
+  k=>{const P=IP,r=rng(1301);
+    k.f(0).put(P.rect(0,0,S,S),false);
+    for(let x=0;x<S;x+=160)k.f(1).put(P.rect(x+80,-10,80,1230));
+    k.f(5).put(P.rr(120,240,540,550,10));
+    const G=P.rect(150,270,480,490);k.f(6).put(G);k.clip(G);
+    k.f(9).put(P.circ(505,385,58));k.f(7).put(P.wave(640,30,0.012,0.5));k.f(8).put(P.wave(700,18,0.01,2));
+    for(const x of [210,290,560]){k.f(10).put(P.poly([x,560,x-38,690,x+38,690]))}
+    for(let i=0;i<16;i++){const x=170+r()*440,y=290+r()*300;if(Math.hypot(x-505,y-385)>80)k.f(8).put(P.circ(x,y,10),true,3)}
+    k.unclip();k.line(G,6);
+    k.f(5).put(P.rect(377,270,26,490)).put(P.rect(150,502,480,26)).put(P.rr(100,778,580,34,8));
+    for(const sg of [1,-1]){const X=v=>sg>0?v:780-v;k.f(28).put(P.smooth([X(70),205,X(175),205,X(158),400,X(132),515,X(170),860,X(70),860]));k.f(14).put(P.rr(Math.min(X(78),X(150)),500,72,28,12))}
+    k.f(14).put(P.rr(50,195,680,22,11)).put(P.circ(48,206,22)).put(P.circ(732,206,22));
+    for(let i=0;i<4;i++){const x0=i*400,x1=x0+400,p=new Path2D();p.moveTo(x0,30);p.quadraticCurveTo(x0+200,170,x1,30);p.lineTo(x1,62);p.quadraticCurveTo(x0+200,202,x0,62);p.closePath();k.f(11).put(p);
+      k.f(14).put(P.rect(x0+190,128,20,16),true,4);k.f([15,16,17,19][i]).put(P.circ(x0+200,162,22))}
+    k.f(4).put(P.rect(-10,1210,S+20,40));
+    for(let j=0;j<5;j++){const y0=1250+j*72;for(let x=-((j*137)%240);x<S;x+=240)k.f(((j+Math.floor(x/240))%2+2)%2?2:3).put(P.rect(x,y0,240,72))}
+    k.f(20).put(P.ell(640,1440,520,125)).f(21).put(P.ell(640,1440,440,92)).f(20).put(P.ell(640,1440,300,55));
+    for(let i=0;i<16;i++){const a=i/16*TAU,px=640+370*Math.cos(a),py=1440+74*Math.sin(a);k.f(14).put(P.poly([px,py-14,px+20,py,px,py+14,px-20,py]),true,4)}
+    for(const sg of [-1,1])for(let i=0;i<6;i++){const y=1400+i*16,x=640+sg*(520-Math.abs(i-2.5)*6);k.line(P.poly([x,y,x+sg*24,y],true),4)}
+    k.f(13).put(P.rect(1205,1150,70,90));k.f(15).put(P.poly([1130,1230,1350,1230,1325,1330,1155,1330]));
+    const cx=1240,tierP=(ty,by,w,n)=>{const p=new Path2D();p.moveTo(cx,ty);p.lineTo(cx-w,by);for(let j=0;j<n;j++){const x0=cx-w+2*w*j/n,x1=cx-w+2*w*(j+1)/n;p.quadraticCurveTo((x0+x1)/2,by+34,x1,by)}p.closePath();return p};
+    [[1180,310],[1000,262],[820,212],[640,160],[470,112]].forEach(([by,w],i)=>{const ty=by-300,tp=tierP(ty,by,w,Math.max(3,Math.round(w/55)));k.f([10,11,12,11,12][i]).put(tp);
+      const ya=by-170,yb=by-105,ha=w*(ya-ty)/300,hb=w*(yb-ty)/300,g=new Path2D();g.moveTo(cx-ha,ya);g.quadraticCurveTo(cx,(ya+yb)/2+50,cx+hb,yb);g.lineTo(cx+hb,yb+22);g.quadraticCurveTo(cx,(ya+yb)/2+72,cx-ha,ya+22);g.closePath();
+      k.clip(tp);k.f(14).put(g);k.unclip();k.line(tp,6);
+      const nO=Math.max(1,Math.round(w/80));for(let j=0;j<nO;j++){const x=cx-w*0.68+(nO>1?w*1.36*j/(nO-1):w*0.68),y=by-40+(j%2)*8,col=[15,16,17,19,18,14][(i*3+j)%6];k.f(14).put(P.rect(x-10,y-38,20,14),true,4);k.f(col).put(P.circ(x,y-4,25))}});
+    k.f(14).put(P.star(cx,168,80,34,5));
+    gift(k,1010,1190,170,130,15,14);gift(k,1355,1170,180,160,16,8);gift(k,1160,1262,150,100,18,15);
+    bichon(k,560,1090,1.05,{hat:true,scarf:true,w:22,c:23,dk:24,wh:8,pk:25,acc:15,acc2:25,gold:14,tg:26,sc:27,ht:15});
+  }),
+inkScene('jarron','Jarrón de flores',
+  ['#f6efe2','#e9dcc4','#c08a5e','#9c6a44','#eef2f8','#b3c8ea','#5a8fc9','#93bce8','#fdf8ee','#e05a6a','#f49aa3','#b8394f','#fffefa','#f6c445','#4f9a5a','#8cc97e','#2f7a45','#b39ae0','#8467c6','#f4a259','#ffd2ad','#f2b8c6','#b0703e','#d95b4b','#8a3f84','#4f7fbf','#d9a441','#7aa66a','#fbf3df'],
+  k=>{const P=IP;
+    k.f(0).put(P.rect(0,0,S,S),false);
+    for(let j=-1;j<19;j++)for(let i=-1;i<15;i++){const x=i*120+(j%2?60:0),y=j*60;k.f(j%2?1:0).put(P.poly([x,y-60,x+60,y,x,y+60,x-60,y]));if(!(j%2))k.f(8).put(P.circ(x,y,12),true,4)}
+    k.f(2).put(P.rect(-10,1030,S+20,42));
+    for(let j=0;j<6;j++){const y=1072+j*110;for(let i=-1;i<16;i++)k.f((i+j)%2?4:5).put(P.rect(i*110,y,110,110))}
+    k.f(3).put(P.ell(800,1262,160,24));
+    const cxv=800,stem=(x1,y1,w=8)=>{const dx=x1-cxv,dy=y1-760,l=Math.hypot(dx,dy),nx=-dy/l*w,ny=dx/l*w;k.f(16).put(P.poly([cxv+nx,760+ny,x1+nx,y1+ny,x1-nx,y1-ny,cxv-nx,760-ny]))};
+    for(const [a,l,col] of [[-2.75,300,14],[-2.3,330,15],[-1.95,250,16],[-1.15,260,14],[-0.75,320,15],[-0.35,290,16]])leaf(k,800,740,a,l,64,col);
+    for(const [x,y] of [[640,520],[960,440],[480,350],[1140,600],[1050,250],[1210,460],[430,600],[820,630],[560,190],[1180,330]])stem(x,y);
+    for(const [x0,y0,x1,y1] of [[700,560,560,190],[900,420,1180,330]]){for(let i=0;i<9;i++){const t=0.35+i/12,x=x0+(x1-x0)*t,y=y0+(y1-y0)*t,a=Math.atan2(y1-y0,x1-x0);
+      k.f(i%2?17:18).put(P.ell(x+Math.cos(a+1.57)*14,y+Math.sin(a+1.57)*14,22,13,a+0.6),true,4).put(P.ell(x-Math.cos(a+1.57)*14,y-Math.sin(a+1.57)*14,22,13,a-0.6),true,4)}}
+    daisy(k,480,350,105,14,12,13);daisy(k,1140,610,95,13,12,13,0.2);daisy(k,1050,250,85,12,12,13,0.1);
+    daisy(k,1210,460,72,5,19,13,0,0.45);daisy(k,430,600,70,5,20,19,0.3,0.45);
+    for(const [dx,dy] of [[0,0],[30,-18],[22,26],[-26,20],[-30,-14]])k.f(24).put(P.circ(1060+dx,705+dy,17),true,4);
+    rose(k,640,520,120,9,10,11);rose(k,960,440,130,9,10,11);rose(k,820,640,92,10,20,9);
+    const R=[[880,735],[870,770],[842,805],[850,870],[950,960],[985,1060],[945,1160],[880,1225],[895,1250]],V=[];R.forEach(p=>V.push(...p));R.slice().reverse().forEach(p=>V.push(1600-p[0],p[1]));
+    const vp=P.smooth(V);k.f(6).put(vp);k.clip(vp);k.f(7).put(P.rect(600,895,400,48)).put(P.rect(600,1130,400,40));
+    for(const x of [690,800,910])daisy(k,x,1030,40,6,8,13);
+    for(const x of [650,740,860,950])k.f(8).put(P.circ(x,840+(x%3)*0,9),true,3);
+    k.unclip();k.line(vp,6);k.f(16).put(P.ell(800,740,80,18));
+    k.f(21).put(P.ring(1392,1160,50,28)).put(P.ell(1260,1240,175,40));
+    {const p=new Path2D();p.moveTo(1140,1110);p.bezierCurveTo(1145,1210,1200,1236,1260,1236);p.bezierCurveTo(1320,1236,1375,1210,1380,1110);p.closePath();k.f(21).put(p)}
+    k.f(22).put(P.ell(1260,1110,120,22));k.f(8).put(P.heart(1260,1180,46));
+    for(const dx of [-40,0,40])k.line(P.smooth([1260+dx,1070,1240+dx,1030,1275+dx,990,1255+dx,950],true),4);
+    for(const [x,y,w,col] of [[170,1150,400,25],[200,1080,350,26],[230,1010,300,27]]){k.f(col).put(P.rr(x,y,w,70,8));k.f(28).put(P.rect(x+w-36,y+10,26,50));k.f(8).put(P.rect(x+40,y+22,60,26))}
+    k.f(23).put(P.circ(380,955,52));k.f(14).put(P.petal(385,905,-1.1,60,20));k.line(P.q(380,910,375,890,385,880),5);
+  }),
+inkScene('mandala-floral','Mandala floral',
+  ['#fbf4e8','#f6d6c8','#e98a8a','#f4b183','#ffd97a','#9ed6c4','#5fb3a1','#7d9be0','#a7b9f0','#c6a4e6','#8f6cc9','#f7c6d9','#e0739a','#ffe9b8','#6fbf73','#3f8f6b','#f29e4c','#fffaf0'],
+  k=>{const P=IP,cx=800,cy=800,A=(d,a)=>[cx+d*Math.cos(a),cy+d*Math.sin(a)];
+    k.f(0).put(P.rect(0,0,S,S),false);
+    for(const [x,y] of [[0,0],[S,0],[0,S],[S,S]]){const d=Math.atan2(cy-y,cx-x);
+      for(let i=0;i<5;i++){const a=d-0.9+i*0.45;k.f(i%2?14:15).put(P.petal(x,y,a,330,62));k.line(P.poly([x,y,x+Math.cos(a)*270,y+Math.sin(a)*270],true),3.5)}
+      k.f(4).put(P.circ(x,y,150));k.f(16).put(P.circ(x,y,92));k.f(13).put(P.circ(x,y,42))}
+    k.f(1).put(P.circ(cx,cy,770));
+    for(let i=0;i<24;i++){const a=i/24*TAU;k.f(i%2?2:3).put(P.petal(...A(560,a),a,200,62,1));k.f(4).put(P.petal(...A(588,a),a,118,24,1));k.f(12).put(P.circ(...A(712,a+Math.PI/24),20),true,4)}
+    k.f(5).put(P.circ(cx,cy,575));for(let i=0;i<48;i++)k.f(17).put(P.circ(...A(548,i/48*TAU),14),true,4);
+    k.f(6).put(P.circ(cx,cy,520));
+    for(let i=0;i<16;i++){const a=i/16*TAU,b=a+Math.PI/16;k.f(i%2?7:8).put(P.petal(...A(260,a),a,250,70));k.f(i%2?8:9).put(P.petal(...A(300,a),a,150,30));k.f(13).put(P.petal(...A(380,b),b,118,22,1))}
+    for(let i=0;i<20;i++)k.f(11).put(P.circ(...A(300,i/20*TAU),52));
+    k.f(10).put(P.circ(cx,cy,290));
+    for(let i=0;i<12;i++){const a=i/12*TAU+Math.PI/12;k.f(i%2?12:2).put(P.petal(cx,cy,a,272,80,1));k.f(11).put(P.petal(...A(92,a),a,150,32,1))}
+    k.f(4).put(P.circ(cx,cy,105));for(let i=0;i<10;i++)k.f(16).put(P.circ(...A(80,i/10*TAU),16),true,4);
+    k.f(3).put(P.circ(cx,cy,50));k.f(13).put(P.star(cx,cy,36,16,8));
+  }),
+inkScene('cabana','Cabaña nevada',
+  ['#1f2b5a','#2f417a','#4a5f9c','#7c8fc6','#fff1b8','#ffd86b','#8d9dcf','#eef3ff','#5f70a8','#ffffff','#d3dff3','#1f5a4a','#2f7a5e','#8a5636','#a8704a','#5e3326','#ffd36b','#4a2a1c','#6e3f28','#c9d2e8','#8f8f9f','#d9434f','#f08a3c','#2b2b3a','#7a5236'],
+  k=>{const P=IP,r=rng(1501);
+    k.f(0).put(P.rect(0,0,S,S),false);
+    k.f(1).put(P.wave(260,26,0.004,0.3)).f(2).put(P.wave(460,30,0.0035,1.4)).f(3).put(P.wave(640,24,0.005,2.2));
+    k.f(4).put(P.circ(1250,250,95));k.f(10).put(P.circ(1218,225,20),true,4).put(P.circ(1282,288,15),true,4).put(P.circ(1290,212,12),true,4);
+    const st=[];for(let i=0;i<60&&st.length<18;i++){const x=40+r()*1520,y=40+r()*520,a=r();if(Math.hypot(x-1250,y-250)>150&&st.every(([u,v])=>Math.hypot(x-u,y-v)>130)){st.push([x,y]);k.f(5).put(P.star(x,y,28,11,5,a),true,4)}}
+    const far=[-10,880,150,600,330,740,520,520,760,780,1000,560,1220,740,1420,590,1610,780];k.f(6).put(P.poly([...far,1610,1100,-10,1100]));
+    for(let i=2;i<far.length-2;i+=2)if(far[i+1]<far[i-1]&&far[i+1]<far[i+3])peakCap(k,7,far[i],far[i+1],far[i-2],far[i-1],far[i+2],far[i+3]);
+    const mid=[-10,960,250,760,480,900,700,730,960,920,1250,770,1610,950];k.f(8).put(P.poly([...mid,1610,1100,-10,1100]));
+    for(let i=2;i<mid.length-2;i+=2)peakCap(k,9,mid[i],mid[i+1],mid[i-2],mid[i-1],mid[i+2],mid[i+3],0.28);
+    for(let i=0;i<34;i++){const x=r()*S,y=520+r()*420;k.f(9).put(P.circ(x,y,10),true,3)}
+    k.f(9).put(P.wave(1010,20,0.004,0.5,8));
+    for(const [x,h] of [[460,150],[520,120],[1080,140],[1140,170],[1200,120]])pine(k,x,1015+20*Math.sin(x*0.004+0.5),h,h*0.4,11,12,null,13);
+    k.f(20).put(P.rect(900,640,72,170));k.f(9).put(P.fluff(936,640,50,18,5,0.3));
+    for(const [x,y,rr] of [[955,565,38],[995,480,50],[1060,395,62]])k.f(19).put(P.fluff(x,y,rr,rr*0.85,7,0.18));
+    k.f(13).put(P.poly([580,905,800,705,1020,905]));k.f(16).put(P.circ(800,825,42));k.line(P.poly([800,783,800,867],true),5).line(P.poly([758,825,842,825],true),5);
+    for(let j=0;j<7;j++)k.f(j%2?13:14).put(P.rr(565,905+j*48,470,48,22));
+    k.f(15).put(P.poly([800,640,495,935,555,958,800,722,1045,958,1105,935]));
+    {const T=[800,612],Lb=[478,920],Rb=[1122,920],pts=[...T];for(let i=0;i<=8;i++){const t=i/8;pts.push(T[0]+(Rb[0]-T[0])*t,T[1]+(Rb[1]-T[1])*t)}
+      for(let i=8;i>=0;i--){const t=i/8,bx=T[0]+(Rb[0]-T[0])*t,by=T[1]+(Rb[1]-T[1])*t+44+(i%2?18:0);pts.push(bx-8,by)}
+      for(let i=0;i<=8;i++){const t=i/8,bx=T[0]+(Lb[0]-T[0])*t,by=T[1]+(Lb[1]-T[1])*t+44+(i%2?18:0);pts.push(bx+8,by)}
+      for(let i=8;i>=1;i--){const t=i/8;pts.push(T[0]+(Lb[0]-T[0])*t,T[1]+(Lb[1]-T[1])*t)}
+      k.f(9).put(P.poly(pts))}
+    for(const x0 of [600,880]){k.f(17).put(P.rect(x0,985,124,110));for(const [dx,dy] of [[10,10],[64,10],[10,54],[64,54]])k.f(16).put(P.rect(x0+dx,985+dy,50,40));k.f(9).put(P.fluff(x0+62,1100,76,14,6,0.3))}
+    k.f(18).put(P.rr(750,1060,100,182,10));k.line(P.poly([783,1075,783,1235],true),4).line(P.poly([817,1075,817,1235],true),4);k.f(5).put(P.circ(835,1160,8),true,3);
+    k.f(10).put(P.wave(1235,18,0.006,1.2,6));
+    k.f(9).put(P.wave(1440,26,0.0045,2.4,8));
+    pine(k,170,1330,580,240,11,12,9,13);pine(k,390,1270,420,170,12,11,9,13);pine(k,1340,1330,620,250,11,12,9,13);pine(k,1540,1260,380,150,12,11,9,13);
+    k.f(24).put(P.rect(-10,1372,520,20)).put(P.rect(-10,1432,520,20));
+    for(let x=30;x<500;x+=110){k.f(24).put(P.rect(x,1332,28,170));k.f(9).put(P.fluff(x+14,1330,24,11,4,0.3))}
+    {const x=1130;k.f(9).put(P.circ(x,1455,96)).put(P.circ(x,1325,72)).put(P.circ(x,1220,54));
+      k.line(P.poly([x-62,1310,x-150,1250,x-170,1220],true),7).line(P.poly([x-128,1263,x-150,1290],true),6).line(P.poly([x+62,1310,x+150,1260,x+175,1240],true),7);
+      k.f(21).put(P.rr(x-62,1255,124,26,12)).put(P.poly([x+20,1270,x+52,1270,x+62,1360,x+32,1364]));
+      k.f(23).put(P.rect(x-62,1160,124,18)).put(P.rect(x-40,1090,80,72));k.f(21).put(P.rect(x-40,1140,80,16));
+      k.f(22).put(P.poly([x-6,1218,x+6,1232,x+70,1236]),true,4);
+      for(const [dx,dy] of [[-18,1204],[18,1204]])k.ink(P.circ(x+dx,dy,8));
+      for(const y of [1310,1345,1420,1460])k.ink(P.circ(x,y,10))}
+  })
+];
+SCENES.unshift(...INK_SCENES);
 
 const DIFFS={relax:{cell:150,minA:420,name:'Relajada'},normal:{cell:100,minA:260,name:'Normal'},detail:{cell:66,minA:170,name:'Detallada'}};
 let diff='detail';
@@ -1032,6 +1297,7 @@ function maxPer(reg,n,d){const md=new Float32Array(n),mp=new Int32Array(n);for(l
 function hex2rgb(h){const v=parseInt(h.slice(1),16);return[v>>16&255,v>>8&255,v&255]}
 
 function buildScene(sc,dk){
+  if(sc.inky)return buildInk(sc);
   const W=S,Hh=S,N=W*Hh,df=sc.master?{cell:40,minA:120}:DIFFS[dk];
   const cv=document.createElement('canvas');cv.width=W;cv.height=Hh;const c=cv.getContext('2d',{willReadFrequently:true});
   sc.draw(c);
@@ -1067,7 +1333,8 @@ function buildScene(sc,dk){
   let dt=distT(reg,W,Hh),mm=maxPer(reg,n,dt);
   {const md=mm.md;({reg,n,rc}=merge(reg,n,rc,(r,a)=>md[r]<3.3||a<df.minA,W,Hh))}
   dt=distT(reg,W,Hh);mm=maxPer(reg,n,dt);
-  // listas
+  return packScene(W,Hh,reg,n,rc,mm,pal,sc.inkMask||null,sc.inkC||null)}
+function packScene(W,Hh,reg,n,rc,mm,pal,ink,inkC){const N=W*Hh;
   const area=new Int32Array(n);for(let i=0;i<N;i++)area[reg[i]]++;
   const st=new Int32Array(n+1);for(let r=0;r<n;r++)st[r+1]=st[r]+area[r];
   const pos=st.slice(0,n),list=new Int32Array(N);for(let i=0;i<N;i++)list[pos[reg[i]]++]=i;
@@ -1077,7 +1344,7 @@ function buildScene(sc,dk){
   for(let y=0;y<Hh;y++)for(let x=0;x<W;x++){const i=y*W+x,r=reg[i];if(x<W-1&&reg[i+1]!==r){outline[i]=1;outline[i+1]=1}if(y<Hh-1&&reg[i+W]!==r){outline[i]=1;outline[i+W]=1}}
   const BK=[5,6,7,8,10,12,14,17,20,24,29,34,40],buckets=BK.map(()=>[]),lx=new Float32Array(n),ly=new Float32Array(n),fnt=new Float32Array(n);
   for(let r=0;r<n;r++){const p=mm.mp[r];lx[r]=p%W+0.5;ly[r]=((p/W)|0)+0.5;const f=Math.min(mm.md[r]*1.25,40);fnt[r]=f;let b=0;for(let k=0;k<BK.length;k++)if(BK[k]<=f)b=k;buckets[b].push(r)}
-  return{W,H:Hh,n,reg,rc,list,st,bb,outline,lx,ly,fnt,BK,buckets,pal,ink:sc.inkMask||null,inkC:sc.inkC||null}}
+  return{W,H:Hh,n,reg,rc,list,st,bb,outline,lx,ly,fnt,BK,buckets,pal,ink,inkC}}
 
 /* ---------- estado del juego ---------- */
 const $=id=>document.getElementById(id);
