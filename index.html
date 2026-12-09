@@ -1356,6 +1356,61 @@ function bankScene([name,path,k,credit]){const file=path.split('/').pop(),sc={id
     const q=await svgShaded({id:this.id,name:this.name,credit:this.credit},txt);this._s=q;
     for(const key of ['pal','bgIdx','minA','drawFlat','vec','shaded'])this[key]=q[key];this._ready=true;return this})()}};return sc}
 SCENES.unshift(...SVG_BANK.map(bankScene));
+// --- láminas de Tincture (MIT): líneas en alta resolución + ilustración a color; zonas = áreas cerradas por las líneas,
+// color = promedio de la ilustración en cada zona, agrupado en una paleta de ~52 colores ---
+async function tincScene(meta){
+  const ld=async u=>{const ca=window.caches&&await caches.open('pec-laminas').catch(()=>null);let r=ca&&await ca.match(u);
+    if(!r){r=await fetch(u,{mode:'cors'});if(!r.ok)throw new Error('HTTP '+r.status);if(ca)try{await ca.put(u,r.clone())}catch(e){}}
+    const im=new Image();im.src=URL.createObjectURL(await r.blob());await im.decode();return im};
+  const [art,lines]=await Promise.all([ld(meta.art),ld(meta.lines)]);
+  const aw=art.naturalWidth,ah=art.naturalHeight,k=S/Math.max(aw,ah),R=[(S-aw*k)/2,(S-ah*k)/2,aw*k,ah*k],paper='#fdfcf8';
+  const mk=()=>{const c=document.createElement('canvas');c.width=c.height=S;return c};
+  const A=mk(),ax=A.getContext('2d',{willReadFrequently:true});ax.fillStyle=paper;ax.fillRect(0,0,S,S);ax.drawImage(art,...R);
+  const Lc=mk(),lx=Lc.getContext('2d',{willReadFrequently:true});lx.imageSmoothingQuality='high';lx.drawImage(lines,...R);
+  const ad=ax.getImageData(0,0,S,S).data,la=lx.getImageData(0,0,S,S).data,N=S*S,ink=new Uint8Array(N);
+  // las líneas vienen como trazo claro u oscuro con transparencia: usamos la opacidad
+  for(let i=0;i<N;i++)ink[i]=la[i*4+3]>110?1:0;
+  const inside=(i)=>{const x=i%S,y=(i/S)|0;return x>=R[0]&&x<R[0]+R[2]&&y>=R[1]&&y<R[1]+R[3]};
+  const free=new Uint8Array(N);for(let i=0;i<N;i++)free[i]=!ink[i]&&inside(i)?1:0;
+  const Z=lnComps(free,S,S,false),nz=Z.C.length,lab=new Float64Array(nz*3),area=new Int32Array(nz);
+  for(let r=0;r<nz;r++){const px=Z.C[r].px;let L=0,a=0,b=0,cnt=0;for(let j=0;j<px.length;j+=(px.length>400?3:1)){const p=px[j],q=rgb2lab(ad[p*4],ad[p*4+1],ad[p*4+2]);L+=q[0];a+=q[1];b+=q[2];cnt++}
+    lab[r*3]=L/cnt;lab[r*3+1]=a/cnt;lab[r*3+2]=b/cnt;area[r]=px.length}
+  // k-means ponderado por área (cada zona aporta muestras según su tamaño, con un mínimo para no perder detalles)
+  const BIG=1400,smp=[];for(let r=0;r<nz;r++){if(area[r]<BIG){const w=Math.min(30,1+Math.round(Math.sqrt(area[r])/5));for(let j=0;j<w;j++)smp.push([lab[r*3],lab[r*3+1],lab[r*3+2]])}
+    else{const px=Z.C[r].px;for(let j=0;j<px.length;j+=40){const p=px[j];smp.push(rgb2lab(ad[p*4],ad[p*4+1],ad[p*4+2]))}}}
+  const C=labKmeans(smp,meta.k||54,5),ord=C.map((q,j)=>[q[0],j]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]),LAB=ord.map(j=>C[j]);
+  const pal=LAB.map(q=>'#'+lab2rgb(q).map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,'0')).join(''));
+  const seen=new Set();for(let i=0;i<pal.length;i++){let h=pal[i];while(seen.has(h)||h===paper){const v=parseInt(h.slice(1),16)^1;h='#'+v.toString(16).padStart(6,'0')}seen.add(h);pal[i]=h}
+  const P=pal.length,zc=new Int32Array(nz);
+  for(let r=0;r<nz;r++){let b=0,bd=1e18;for(let j=0;j<P;j++){const q=LAB[j],d=(q[0]-lab[r*3])**2+(q[1]-lab[r*3+1])**2+(q[2]-lab[r*3+2])**2;if(d<bd){bd=d;b=j}}zc[r]=b}
+  const nearC=new Map(),nearest=(r,g,b)=>{const key=r<<16|g<<8|b;let v=nearC.get(key);if(v!==undefined)return v;const l=rgb2lab(r,g,b);let bd=1e18;v=0;for(let j=0;j<P;j++){const q=LAB[j],d=(q[0]-l[0])**2+(q[1]-l[1])**2+(q[2]-l[2])**2;if(d<bd){bd=d;v=j}}nearC.set(key,v);return v};
+  let lbl=new Int32Array(N).fill(-1);for(let r=0;r<nz;r++){const px=Z.C[r].px;if(area[r]<BIG){for(const p of px)lbl[p]=zc[r]}else for(const p of px)lbl[p]=nearest(ad[p*4],ad[p*4+1],ad[p*4+2])}
+  for(let pass=0;pass<3;pass++){const L2=lbl.slice(),cnt=new Map();for(let y=1;y<S-1;y++)for(let x=1;x<S-1;x++){const i=y*S+x;if(lbl[i]<0)continue;const r=Z.lab[i];if(area[r]<BIG)continue;let same=0;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if(lbl[i+dy*S+dx]===lbl[i])same++;if(same>=5)continue;cnt.clear();let b=lbl[i],bv=0;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const l=lbl[i+dy*S+dx];if(l<0)continue;const v=(cnt.get(l)||0)+1;cnt.set(l,v);if(v>bv){bv=v;b=l}}L2[i]=b}lbl=L2}
+  const rgb=pal.map(hex2rgb),F=mk(),fx=F.getContext('2d'),fi=fx.createImageData(S,S),pr=hex2rgb(paper);
+  // tinta: color de la zona más cercana (para que el voto de buildInk no se ensucie)
+  const pc=new Int32Array(N).fill(-1),q=new Int32Array(N);let qh=0,qt=0;
+  for(let i=0;i<N;i++){if(lbl[i]>=0){pc[i]=lbl[i];q[qt++]=i}}
+  while(qh<qt){const p=q[qh++],x=p%S,c=pc[p];if(x>0&&pc[p-1]<0){pc[p-1]=c;q[qt++]=p-1}if(x<S-1&&pc[p+1]<0){pc[p+1]=c;q[qt++]=p+1}if(p>=S&&pc[p-S]<0){pc[p-S]=c;q[qt++]=p-S}if(p<N-S&&pc[p+S]<0){pc[p+S]=c;q[qt++]=p+S}}
+  for(let i=0;i<N;i++){const c=inside(i)&&pc[i]>=0?rgb[pc[i]]:pr;fi.data[i*4]=c[0];fi.data[i*4+1]=c[1];fi.data[i*4+2]=c[2];fi.data[i*4+3]=255}fx.putImageData(fi,0,0);
+  pal.push(paper);const bgIdx=P;
+  const layers=(c,i)=>{c.save();c.imageSmoothingEnabled=false;c.drawImage(F,0,0,S,S);c.restore();
+    if(i){i.save();i.imageSmoothingEnabled=true;i.imageSmoothingQuality='high';i.drawImage(lines,...R);i.restore()}};
+  const inkMask=new Uint8Array(N);for(let i=0;i<N;i++)inkMask[i]=la[i*4+3]>140?1:0;
+  return{id:meta.id,name:meta.name,credit:meta.credit,svg:true,master:true,pal,bgIdx,k:P,minA:meta.minA||40,layers,art,R,inkMask,inkC:[38,32,40],
+    drawFlat(c){c.drawImage(F,0,0)},
+    vec:(f,i)=>layers(f,i),
+    draw(c){c.save();c.fillStyle=paper;c.fillRect(0,0,S,S);c.drawImage(art,...R);c.restore()},
+    stats:{zones:nz,P}}}
+
+const TINC_BANK=[["autumn_cabin", "Cabaña de otoño"], ["autumn_fox", "Zorro de otoño"], ["autumn_mushrooms", "Hongos del bosque"], ["autumn_porch", "Porche de otoño"], ["autumn_rain", "Lluvia de otoño"], ["autumn_squirrel", "Ardilla"], ["castle_lake", "Castillo del lago"], ["cauldron", "El caldero"], ["desk", "Escritorio del mago"], ["firebird", "Ave de fuego"], ["fireplace", "Junto al fuego"], ["gallery_bedroom", "El dormitorio"], ["gallery_lilies", "Nenúfares"], ["gallery_pines", "Pinos"], ["gallery_starry", "Noche estrellada"], ["gallery_sunflowers", "Girasoles"], ["gallery_wave", "La gran ola"], ["garden_beehives", "Colmenas"], ["garden_bench", "Banca del jardín"], ["garden_gate", "Portón del jardín"], ["garden_greenhouse", "Invernadero"], ["garden_pond", "Estanque"], ["garden_shed", "Cobertizo"], ["greenhouse", "Invernadero mágico"], ["griffin", "Grifo"], ["jam_bakery", "Panadería"], ["jam_cellar", "Despensa"], ["jam_orchard", "Huerto"], ["jam_picnic", "Picnic"], ["jam_shelves", "Repisas de mermelada"], ["jam_stove", "La cocina"], ["kitsune", "Kitsune"], ["library", "Biblioteca"], ["noel_church", "Iglesia nevada"], ["noel_clock", "Reloj de Navidad"], ["noel_fireplace", "Chimenea navideña"], ["noel_forest", "Bosque nevado"], ["noel_skating", "Patinaje"], ["noel_sleigh", "Trineo"], ["noel_table", "Mesa de Navidad"], ["noel_toys", "Juguetes"], ["noel_tree", "Árbol de Navidad"], ["noel_window", "Ventana navideña"], ["owl_books", "Búho y libros"], ["owlery", "La lechucería"], ["pegasus", "Pegaso"], ["sea_harbour", "Puerto"], ["sea_lighthouse", "Faro"], ["sea_porch", "Terraza junto al mar"], ["sea_reef", "Arrecife"], ["sea_shore", "Orilla"], ["sea_window", "Ventana al mar"], ["tea_bookshop", "Rincón de lectura"], ["tea_brew", "Hora del té"], ["tea_garden", "Té en el jardín"], ["tea_rain", "Té en la lluvia"], ["tea_samovar", "Samovar"], ["tea_shelf", "Repisa de té"], ["travel_kyoto", "Kioto"], ["travel_paris", "París"], ["travel_petersburg", "San Petersburgo"], ["travel_prague", "Praga"], ["travel_santorini", "Santorini"], ["travel_venice", "Venecia"], ["unicorn", "Unicornio"], ["winter_fireplace", "Chimenea de invierno"], ["winter_forest", "Bosque de invierno"], ["winter_kitchen", "Cocina de invierno"], ["winter_market", "Mercado de invierno"], ["winter_village", "Pueblo de invierno"], ["winter_window", "Ventana de invierno"]];
+const TINC_BASE='https://raw.githubusercontent.com/bigdevwhale/tincture/HEAD/app/src/main/assets/pages/';
+function tincBank([id,name]){const sc={id:'tc:'+id,name,k:54,remote:true,svg:true,master:true,pal:[],credit:'Tincture (bigdevwhale) · MIT',thumb:TINC_BASE+id+'/art.webp',
+  draw(c){if(this._ready)this._s.draw(c)},
+  load(){if(this._p)return this._p;return this._p=(async()=>{let q;try{q=await tincScene({id:this.id,name,credit:this.credit,art:TINC_BASE+id+'/art.webp',lines:TINC_BASE+id+'/lines.webp'})}catch(e){this._p=null;throw e}
+    this._s=q;for(const key of ['pal','bgIdx','minA','drawFlat','vec','layers','inkMask','inkC','k'])this[key]=q[key];this._ready=true;return this})()}};return sc}
+SCENES.unshift(...TINC_BANK.map(tincBank));
 /* ===== Láminas desde ilustraciones vectoriales (SVG) =====
    Cada figura del SVG se vuelve trazado exacto: las zonas salen de sus colores (agrupados en una paleta numerada)
    y al hacer zoom se redibuja en vector, así que no se pixela. */
