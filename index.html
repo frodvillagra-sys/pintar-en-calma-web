@@ -1026,11 +1026,92 @@ function inkKit(c,ic,pal,lw=6){ic.strokeStyle=ic.fillStyle='#000';ic.lineJoin=ic
 function inkScene(id,name,pal,art,lw=6){return{id,name,pal,art,lw,inky:true,master:true,k:pal.length,vec(fc,ic){fc.save();fc.fillStyle='#fff';fc.fillRect(0,0,S,S);fc.restore();art(inkKit(fc,ic,pal,lw))},
   draw(c){const W=c.canvas.width,H=c.canvas.height,iv=document.createElement('canvas');iv.width=W;iv.height=H;const ic=iv.getContext('2d');ic.setTransform(c.getTransform());
     c.save();art(inkKit(c,ic,pal,lw));c.restore();c.save();c.setTransform(1,0,0,1,0,0);c.drawImage(iv,0,0);c.restore()}}}
+// --- láminas de líneas (dibujos para colorear por número): leyenda → paleta, números impresos → color de cada zona ---
+function lnComps(mask,w,h,eight){const N=w*h,lab=new Int32Array(N).fill(-1),st=new Int32Array(N),C=[];
+  for(let s=0;s<N;s++){if(!mask[s]||lab[s]>=0)continue;const id=C.length;let sp=0,a=0,x0=w,y0=h,x1=-1,y1=-1;st[sp++]=s;lab[s]=id;const px=[];
+    while(sp){const p=st[--sp],x=p%w,y=(p-x)/w;a++;px.push(p);if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;if(!eight&&dx&&dy)continue;const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=w||Y>=h)continue;const q=Y*w+X;if(mask[q]&&lab[q]<0){lab[q]=id;st[sp++]=q}}}
+    C.push({a,x0,y0,x1,y1,px})}
+  return{lab,C}}
+// glifo normalizado a 10x14 para comparar con los de la leyenda
+function lnGlyph(px,w,b,ang=0){const G=new Float32Array(140);let X=[],Y=[];
+  if(ang){const cx=(b.x0+b.x1)/2,cy=(b.y0+b.y1)/2,co=Math.cos(ang),si=Math.sin(ang);for(const p of px){const x=p%w-cx,y=(p-p%w)/w-cy;X.push(x*co-y*si);Y.push(x*si+y*co)}}
+  else for(const p of px){X.push(p%w);Y.push((p-p%w)/w)}
+  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;for(let i=0;i<X.length;i++){x0=Math.min(x0,X[i]);x1=Math.max(x1,X[i]);y0=Math.min(y0,Y[i]);y1=Math.max(y1,Y[i])}
+  const gw=x1-x0+1,gh=y1-y0+1;for(let i=0;i<X.length;i++)G[Math.min(13,((Y[i]-y0)*14/gh)|0)*10+Math.min(9,((X[i]-x0)*10/gw)|0)]+=1
+  let m=0;for(const v of G)m=Math.max(m,v);for(let i=0;i<140;i++)G[i]=Math.min(1,G[i]/(m*0.6||1));return{G,ar:gw/gh,h:gh}}
+function lnDist(a,b){let s=0;for(let i=0;i<140;i++)s+=Math.abs(a.G[i]-b.G[i]);return s/140+0.6*Math.abs(Math.log(a.ar/b.ar))}
+function lineArt(img,meta){
+  const w=img.naturalWidth,h=img.naturalHeight,cv=document.createElement('canvas');cv.width=w;cv.height=h;
+  const x=cv.getContext('2d',{willReadFrequently:true});x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(img,0,0);
+  const D=x.getImageData(0,0,w,h).data,N=w*h,g=new Uint8Array(N);for(let i=0;i<N;i++)g[i]=(D[i*4]*0.3+D[i*4+1]*0.59+D[i*4+2]*0.11)|0;
+  const T=120;
+  // marco: filas y columnas casi enteras de tinta
+  let top=-1,bot=-1;for(let y=0;y<h;y++){let k=0;for(let X=0;X<w;X++)if(g[y*w+X]<T)k++;if(k>w*0.6){if(top<0)top=y;bot=y}}
+  if(top<0||bot-top<h*0.4)throw new Error('No encontré el marco de la lámina');
+  let lf=-1,rt=-1;for(let X=0;X<w;X++){let k=0;for(let y=top;y<=bot;y++)if(g[y*w+X]<T)k++;if(k>(bot-top)*0.6){if(lf<0)lf=X;rt=X}}
+  // leyenda: cajas de color cerradas bajo el marco
+  const ly0=bot+1,lh=h-ly0;if(lh<15)throw new Error('No encontré la leyenda de colores');
+  const blk=q=>{const r=D[q*4],gr=D[q*4+1],bl=D[q*4+2],mx=Math.max(r,gr,bl);return mx<90&&mx-Math.min(r,gr,bl)<28};
+  const lm=new Uint8Array(w*lh);for(let y=0;y<lh;y++)for(let X=0;X<w;X++)lm[y*w+X]=blk((y+ly0)*w+X)?0:1;
+  const LC=lnComps(lm,w,lh,false).C.filter(c=>c.x0>0&&c.y0>0&&c.x1<w-1&&c.y1<lh-1&&c.a>250&&c.x1-c.x0>15&&c.y1-c.y0>12).sort((a,b)=>a.x0-b.x0);
+  if(LC.length<2)throw new Error('No pude leer la leyenda de colores');
+  const pal=[],tpl=[];
+  LC.forEach((c,i)=>{const cnt=new Map();for(const p of c.px){const q=((p/w|0)+ly0)*w+p%w;if(blk(q))continue;const k=D[q*4]<<16|D[q*4+1]<<8|D[q*4+2];cnt.set(k,(cnt.get(k)||0)+1)}
+    let bk=0xffffff,bv=0;for(const [k,v] of cnt)if(v>bv){bv=v;bk=k}pal.push('#'+bk.toString(16).padStart(6,'0'));
+    // dígitos dentro de la caja
+    const bw=c.x1-c.x0+1,bh=c.y1-c.y0+1,dm=new Uint8Array(bw*bh);for(let y=0;y<bh;y++)for(let X=0;X<bw;X++){const q=(c.y0+y+ly0)*w+c.x0+X;dm[y*bw+X]=Math.abs(D[q*4]-(bk>>16))+Math.abs(D[q*4+1]-(bk>>8&255))+Math.abs(D[q*4+2]-(bk&255))>200?1:0}
+    const gs=lnComps(dm,bw,bh,true).C.filter(q=>q.a>6&&q.y1-q.y0>bh*0.25&&q.x0>2&&q.y0>2&&q.x1<bw-3&&q.y1<bh-3&&q.y1-q.y0<bh*0.9).sort((a,b)=>a.x0-b.x0),s=String(i+1);
+    if(gs.length===s.length)gs.forEach((q,j)=>tpl.push({d:s[j],...lnGlyph(q.px,bw,q)}))});
+  const P=pal.length,digs=new Set(tpl.map(t=>t.d));
+  const legH=tpl.length?tpl.reduce((s,t)=>s+t.h,0)/tpl.length:20;
+  // interior: tinta, números impresos y zonas
+  const X0=lf,Y0=top,CW=rt-lf+1,CH=bot-top+1,CN=CW*CH,ink=new Uint8Array(CN),gg=new Uint8Array(CN);
+  for(let y=0;y<CH;y++)for(let X=0;X<CW;X++){const v=g[(y+Y0)*w+X+X0];gg[y*CW+X]=v;ink[y*CW+X]=v<T?1:0}
+  const IC=lnComps(ink,CW,CH,true),cand=[];
+  const lim=Math.max(34,legH*1.7);
+  for(const c of IC.C){const cw=c.x1-c.x0+1,ch=c.y1-c.y0+1;if(Math.max(cw,ch)<5||Math.max(cw,ch)>lim||c.a<8)continue;
+    let bd='',bv=1e9;
+    for(let k=-6;k<=6;k++){const ang=k*Math.PI/6,f=lnGlyph(c.px,CW,c,ang),pen=0.012*Math.abs(k);if(!k&&cw>ch*1.25)continue;
+      for(const t of tpl){const v=lnDist(f,t)+pen;if(v<bv){bv=v;bd=t.d}}}
+    if(bv<0.42)cand.push({c,d:bd,v:bv,cx:(c.x0+c.x1)/2,cy:(c.y0+c.y1)/2,h:ch})}
+  // agrupar dígitos vecinos en números (10, 11, 12…)
+  cand.sort((a,b)=>a.c.x0-b.c.x0);const used=new Uint8Array(cand.length),nums=[];
+  for(let i=0;i<cand.length;i++){if(used[i])continue;const grp=[cand[i]];used[i]=1;let last=cand[i];
+    for(let j=i+1;j<cand.length;j++){const q=cand[j];if(used[j])continue;if(q.c.x0-last.c.x1>last.h*0.6)break;
+      if(Math.abs(q.cy-last.cy)<last.h*0.35&&Math.abs(q.h-last.h)<last.h*0.3&&q.c.x0>last.c.x1-2){grp.push(q);used[j]=1;last=q}}
+    let v=+grp.map(q=>q.d).join('');if(v<1||v>P){if(grp.length>1){for(const q of grp)if(+q.d>=1&&+q.d<=P)nums.push({v:+q.d,g:[q]});continue}continue}
+    nums.push({v,g:grp})}
+  // quitar los números (y su borde suavizado) de la tinta
+  const rm=new Uint8Array(CN);for(const n of nums)for(const q of n.g)for(const p of q.c.px)rm[p]=1;
+  for(let it=0;it<2;it++){const r2=rm.slice();for(let p=0;p<CN;p++){if(rm[p])continue;const X=p%CW;if((X>0&&rm[p-1])||(X<CW-1&&rm[p+1])||(p>=CW&&rm[p-CW])||(p<CN-CW&&rm[p+CW]))if(!ink[p]||IC.lab[p]<0||rm[IC.C[IC.lab[p]].px[0]])r2[p]=1}rm.set(r2)}
+  for(let p=0;p<CN;p++)if(rm[p]){ink[p]=0;gg[p]=255}
+  const free=new Uint8Array(CN);for(let p=0;p<CN;p++)free[p]=ink[p]?0:1;
+  const RZ=lnComps(free,CW,CH,false),nz=RZ.C.length,vt=new Int32Array(nz*P);
+  for(const n of nums){const p=n.g[0].c.px[0],r=RZ.lab[p];if(r>=0)vt[r*P+n.v-1]++}
+  const zc=new Int32Array(nz).fill(-1);let lab=0;for(let r=0;r<nz;r++){let b=-1,bv=0;for(let j=0;j<P;j++)if(vt[r*P+j]>bv){bv=vt[r*P+j];b=j}zc[r]=b;if(b>=0)lab++}
+  // zonas sin número: el color de la zona numerada más cercana
+  const pc=new Int32Array(CN).fill(-1),q=new Int32Array(CN);let qh=0,qt=0;
+  for(let p=0;p<CN;p++){const r=RZ.lab[p];if(r>=0&&zc[r]>=0){pc[p]=zc[r];q[qt++]=p}}
+  while(qh<qt){const p=q[qh++],X=p%CW,c=pc[p];if(X>0&&pc[p-1]<0){pc[p-1]=c;q[qt++]=p-1}if(X<CW-1&&pc[p+1]<0){pc[p+1]=c;q[qt++]=p+1}if(p>=CW&&pc[p-CW]<0){pc[p-CW]=c;q[qt++]=p-CW}if(p<CN-CW&&pc[p+CW]<0){pc[p+CW]=c;q[qt++]=p+CW}}
+  let unl=0;for(let r=0;r<nz;r++)if(zc[r]<0){unl++;const cnt=new Int32Array(P);for(const p of RZ.C[r].px)if(pc[p]>=0)cnt[pc[p]]++;let b=0;for(let j=1;j<P;j++)if(cnt[j]>cnt[b])b=j;zc[r]=b;for(const p of RZ.C[r].px)pc[p]=b}
+  // capas a resolución de origen
+  const rgb=pal.map(hex2rgb),fc=document.createElement('canvas');fc.width=CW;fc.height=CH;const fx=fc.getContext('2d'),fi=fx.createImageData(CW,CH);
+  for(let p=0;p<CN;p++){const c=rgb[Math.max(0,pc[p])];fi.data[p*4]=c[0];fi.data[p*4+1]=c[1];fi.data[p*4+2]=c[2];fi.data[p*4+3]=255}fx.putImageData(fi,0,0);
+  const ic=document.createElement('canvas');ic.width=CW;ic.height=CH;const ix=ic.getContext('2d'),ii=ix.createImageData(CW,CH);
+  for(let p=0;p<CN;p++){const a=Math.max(0,Math.min(255,(215-gg[p])*255/165))|0;ii.data[p*4]=30;ii.data[p*4+1]=27;ii.data[p*4+2]=36;ii.data[p*4+3]=a}ix.putImageData(ii,0,0);
+  const sc=S/Math.max(CW,CH),ox=(S-CW*sc)/2,oy=(S-CH*sc)/2,paper='#fdfcf8';
+  const allPal=[...pal,paper],bgIdx=P;
+  const layers=(c,i)=>{c.save();c.fillStyle=paper;c.fillRect(0,0,S,S);c.imageSmoothingEnabled=false;c.drawImage(fc,ox,oy,CW*sc,CH*sc);c.restore();
+    if(i){i.save();i.imageSmoothingEnabled=true;i.imageSmoothingQuality='high';const k=Math.abs(i.getTransform().a)*sc;if(k>2)i.filter='blur('+(0.55*k).toFixed(2)+'px)';i.drawImage(ic,ox,oy,CW*sc,CH*sc);i.restore()}};
+  return{id:meta.id,name:meta.name,credit:meta.credit,inky:true,master:true,lineArt:true,pal:allPal,bgIdx,k:P,minA:meta.minA||50,layers,
+    draw(c){layers(c,null);c.save();c.drawImage(ic,ox,oy,CW*sc,CH*sc);c.restore()},
+    stats:{P,tpl:tpl.length,digits:[...digs].sort().join(''),nums:nums.length,zones:nz,labeled:lab,unlabeled:unl,cand:cand.length,CW,CH}}}
 // zonas = áreas cerradas por la tinta; color = el que más ocupa cada área
 function buildInk(sc){const W=S,N=W*W;
   const cv=document.createElement('canvas');cv.width=cv.height=W;const c=cv.getContext('2d',{willReadFrequently:true});
   const iv=document.createElement('canvas');iv.width=iv.height=W;const ic=iv.getContext('2d',{willReadFrequently:true});
-  sc.art(inkKit(c,ic,sc.pal,sc.lw));
+  if(sc.layers)sc.layers(c,ic);else sc.art(inkKit(c,ic,sc.pal,sc.lw));
   const d=new Uint32Array(c.getImageData(0,0,W,W).data.buffer),ia=ic.getImageData(0,0,W,W).data,ink=new Uint8Array(N);
   for(let i=0;i<N;i++)ink[i]=ia[i*4+3]>100?1:0;
   const pal=sc.pal.map(hex2rgb),P=pal.length,exact=new Map();pal.forEach((p,i)=>exact.set(rgb32(p),i));
@@ -1255,6 +1336,16 @@ inkScene('cabana','Cabaña nevada',
   })
 ];
 SCENES.unshift(...INK_SCENES);
+const LINE_BANK=[['873244','christmas-nativity-scene','Pesebre en vitral'],['873632','couple-in-love','Árbol de corazones'],['873233','apple-tree','Manzano en flor'],['873242','easter-cross-and-eggs','Cruz y huevos de Pascua'],['873234','winter-town','Pueblo nevado'],['873629','flower-garden','Jardín de flores'],['873630','fall-trees','Árboles de otoño'],['873622','windmill','Molino de viento'],['873626','spring-scene','Escena de primavera'],['873625','summer-landscape','Paisaje de verano'],['873236','winter-landscape','Paisaje invernal'],['873235','winter-scene','Escena de invierno'],['873623','wheat-field','Campo de trigo'],['873624','sunflowers','Girasoles'],['873627','spring','Primavera'],['873628','roses-and-heart','Rosas y corazón'],['873240','easter-scene','Conejo de Pascua'],['873241','easter-eggs','Huevos de Pascua'],['873243','christmas-wreath','Corona de Navidad'],['873631','cupids-and-heart','Corazón de vitral'],['873239','halloween-haunted-house','Casa embrujada'],['873238','halloween-pumkins-and-witches','Calabazas y brujas'],['873237','halloween-scene','Noche de Halloween']];
+function remoteScene(id,eng,name){const sc={id:'sc'+id,name,k:'6–9',inky:true,master:true,remote:true,pal:[],credit:'Supercoloring · CC BY-NC 4.0',
+  url:'https://cdn.supercoloring.com/coloring/'+id+'/'+eng+'-color-by-number-coloring-page-lg.png',
+  draw(c){if(this._ready)this._draw(c)},
+  load(){if(this._p)return this._p;return this._p=(async()=>{let blob;
+    try{const ca=window.caches&&await caches.open('pec-laminas');let r=ca&&await ca.match(this.url);if(!r){r=await fetch(this.url,{mode:'cors'});if(!r.ok)throw new Error('HTTP '+r.status);if(ca)try{await ca.put(this.url,r.clone())}catch(e){}}blob=await r.blob()}
+    catch(e){this._p=null;throw e}
+    const im=new Image(),u=URL.createObjectURL(blob);im.src=u;await im.decode();URL.revokeObjectURL(u);
+    const q=lineArt(im,{id:this.id,name:this.name});this.pal=q.pal;this.bgIdx=q.bgIdx;this.k=q.k;this.minA=q.minA;this.layers=q.layers;this.vec=(f,i)=>q.layers(f,i);this.inkSharp=true;this._draw=q.draw;this._ready=true;return this})()}};return sc}
+SCENES.unshift(...LINE_BANK.map(b=>remoteScene(...b)));
 /* ===== Láminas desde ilustraciones vectoriales (SVG) =====
    Cada figura del SVG se vuelve trazado exacto: las zonas salen de sus colores (agrupados en una paleta numerada)
    y al hacer zoom se redibuja en vector, así que no se pixela. */
@@ -1460,6 +1551,7 @@ function putAll(){Gm.imgCtx.putImageData(Gm.img,0,0);need=true}
 
 function openScene(idx){
   $('loader').classList.add('show');
+  {const s0=SCENES[idx];if(s0.remote&&!s0._ready){s0.load().then(()=>openScene(idx)).catch(e=>{$('loader').classList.remove('show');alert('No pude descargar la lámina. Revisa tu conexión e inténtalo de nuevo.')});return}}
   setTimeout(()=>{
     const sc=SCENES[idx],t0=performance.now(),b=buildScene(sc,diff);
     Gm=Object.assign(b,{sc,idx,diff:sc.master?'detail':diff,sel:-1});
@@ -1541,7 +1633,7 @@ function mix32(a,b,t){if(t<=0)return a;if(t>=1)return b;const u=1-t;
   return((255<<24)|(((a>>16&255)*u+(b>>16&255)*t)<<16)|(((a>>8&255)*u+(b>>8&255)*t)<<8)|((a&255)*u+(b&255)*t))>>>0}
 function hdStale(){return !HD||!HD.ok||HD.s!==V.s||HD.x!==V.x||HD.y!==V.y||HD.dpr!==dpr||HD.ver!==hdVer||HD.w!==cv.width||HD.h!==cv.height}
 function hdCompute(X0,Y0,X1,Y1){const W=Gm.W,H=Gm.H,reg=Gm.reg,ed=Gm.edge,ik=Gm.ink,d=HD.d,cw=HD.w,s=HD.s,tp=s*dpr,
-    lw=Math.min(1.7*dpr,Math.max(0.9*dpr,tp*0.45))/2,F=Gm.filled,RC=Gm.rc,P32=Gm.pal32,sel=Gm.sel,i32=Gm.ink32||0xff241b1e,vf=HD.vf,vi=HD.vi;
+    lw=Math.min(1.7*dpr,Math.max(0.9*dpr,tp*0.45))/2,F=Gm.filled,RC=Gm.rc,P32=Gm.pal32,sel=Gm.sel,i32=Gm.ink32||0xff241b1e,vf=HD.vf,vi=HD.vi,ish=Gm.sc.inkSharp,iA=a=>{if(!ish)return a/255;const t=Math.min(1,Math.max(0,(a/255-0.4)/0.2));return t*t*(3-2*t)};
   const col=r=>F[r]?P32[RC[r]]:(RC[r]===sel?HL:WHITE);
   const SC=1.35,RW=3,NW=2*RW,ids=new Int32Array(NW*NW),ws=new Float64Array(NW*NW),wx=new Float64Array(NW),wy=new Float64Array(NW);
   const B=d=>{d=Math.abs(d)/SC;return d>=2?0:d>=1?(2-d)**3/6:(4-6*d*d+3*d*d*d)/6};
@@ -1550,14 +1642,14 @@ function hdCompute(X0,Y0,X1,Y1){const W=Gm.W,H=Gm.H,reg=Gm.reg,ed=Gm.edge,ik=Gm.
     if(v<0||v>=H){for(let X=X0;X<X1;X++)d[row+X]=0;continue}
     const iy=v|0,by=Math.floor(v-0.5)-RW+1;kw(v,by,wy);
     for(let X=X0;X<X1;X++){const u=((X+0.5)/dpr-HD.x)/s;if(u<0||u>=W){d[row+X]=0;continue}
-      const ix=u|0,p=iy*W+ix;if(!ed[p]){const r=reg[p];d[row+X]=vf&&F[r]?(vf[row+X]|0xff000000)>>>0:col(r);if(vi){const a=vi[(row+X)*4+3];if(a)d[row+X]=mix32(d[row+X],i32,a/255)}continue}
+      const ix=u|0,p=iy*W+ix;if(!ed[p]){const r=reg[p];d[row+X]=vf&&F[r]?(vf[row+X]|0xff000000)>>>0:col(r);if(vi){const a=vi[(row+X)*4+3];if(a)d[row+X]=mix32(d[row+X],i32,iA(a))}continue}
       const bx=Math.floor(u-0.5)-RW+1;kw(u,bx,wx);let n=0;
       for(let j=0;j<NW;j++){const yy=Math.min(H-1,Math.max(0,by+j))*W;for(let i=0;i<NW;i++){const w=wx[i]*wy[j];if(w<=0)continue;const r=reg[yy+Math.min(W-1,Math.max(0,bx+i))];let k=0;while(k<n&&ids[k]!==r)k++;if(k===n){ids[n]=r;ws[n]=0;n++}ws[k]+=w}}
       let r1=ids[0],w1=ws[0],r2=-1,w2=0;for(let k=1;k<n;k++){if(ws[k]>w1){r2=r1;w2=w1;r1=ids[k];w1=ws[k]}else if(ws[k]>w2){r2=ids[k];w2=ws[k]}}
       let c=col(r1);
       if(vf&&F[r1]&&(r2<0||F[r2]||w2<0.02))c=(vf[row+X]|0xff000000)>>>0;
       else if(r2>=0){const dd=(w1-w2)*0.75*SC*tp;if(dd<0.5)c=mix32(col(r2),c,0.5+dd);if(!F[r1]||!F[r2])c=mix32(c,LINE,Math.min(1,Math.max(0,lw+0.5-dd)))}
-      if(vi){const a=vi[(row+X)*4+3];if(a)c=mix32(c,i32,a/255)}
+      if(vi){const a=vi[(row+X)*4+3];if(a)c=mix32(c,i32,iA(a))}
       else if(ik){let iv=0;const yb=Math.floor(v)-1,xb=Math.floor(u)-1;
         for(let j=0;j<4;j++){const yy=Math.min(H-1,Math.max(0,yb+j))*W,wj=B2(yb+j+0.5-v);if(!wj)continue;for(let i=0;i<4;i++)if(ik[yy+Math.min(W-1,Math.max(0,xb+i))])iv+=B2(xb+i+0.5-u)*wj}
         if(iv>0)c=mix32(c,i32,Math.min(1,Math.max(0,0.5+(iv-0.5)*tp*1.5)))}
@@ -1703,7 +1795,7 @@ function buildSndMenu(){const m=$('sndMenu');let g='',h='<b>Melodía al pintar</
     if(soundOn){lastCh=0;chime();setTimeout(()=>{lastCh=0;chime()},420);setTimeout(()=>{lastCh=0;chime()},840)}})}
 
 /* ---------- galería ---------- */
-let lazyQ=[];function runLazy(){const f=lazyQ.shift();if(f){f();setTimeout(runLazy,20)}}
+let lazyQ=[];function runLazy(){const f=lazyQ.shift();if(f){let r;try{r=f()}catch(e){}Promise.resolve(r).catch(()=>{}).finally(()=>setTimeout(runLazy,20))}}
 const esc=t=>String(t).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 function renderGallery(){const grid=$('grid'),mg=$('mgrid'),ug=$('ugrid');grid.innerHTML='';mg.innerHTML='';ug.innerHTML='';lazyQ=[];
   {const nb=document.createElement('button');nb.className='card newc';nb.innerHTML='<div><div class="plus">+</div><div class="t">Crear lámina desde una imagen</div><div class="m" style="justify-content:center">Usa una ilustración de tu celular</div></div>';nb.onclick=mkOpen;ug.appendChild(nb)}
@@ -1713,6 +1805,7 @@ function renderGallery(){const grid=$('grid'),mg=$('mgrid'),ug=$('ugrid');grid.i
     const b=document.createElement('button');b.className='card';const tc=document.createElement('canvas');tc.width=tc.height=400;const c=tc.getContext('2d');
     const p=getProg(sc.id,dk),paint=()=>{c.save();c.scale(400/S,400/S);sc.draw(c);c.restore();if(p<1){c.fillStyle='rgba(255,253,248,'+(0.62*(1-p)+0.1)+')';c.fillRect(0,0,400,400)}};
     if(sc.user&&!sc._show){c.save();c.scale(400/S,400/S);c.drawImage(sc._img,0,0,S,S);c.restore();if(p<1){c.fillStyle='rgba(255,253,248,'+(0.62*(1-p)+0.1)+')';c.fillRect(0,0,400,400)}}
+    else if(sc.remote&&!sc._ready){c.fillStyle='#ece6da';c.fillRect(0,0,400,400);c.fillStyle='#9a93aa';c.font='600 22px system-ui';c.textAlign='center';c.fillText('Descargando…',200,205);lazyQ.push(()=>sc.load().then(()=>{c.clearRect(0,0,400,400);paint();const m=b.querySelector('.m span');if(m)m.textContent=sc.k+' colores'}).catch(()=>{c.fillStyle='#ece6da';c.fillRect(0,0,400,400);c.fillStyle='#9a93aa';c.fillText('Sin conexión',200,205)}))}
     else if(sc.lazy&&!sc._cv){c.fillStyle='#ece6da';c.fillRect(0,0,400,400);c.fillStyle='#9a93aa';c.font='600 22px system-ui';c.textAlign='center';c.fillText('Preparando…',200,205);lazyQ.push(paint)}else paint();
     const used=sc.k||sc.used;
     b.appendChild(tc);b.insertAdjacentHTML('beforeend','<div class="t">'+esc(sc.name)+'</div><div class="bar"><i style="width:'+(p*100).toFixed(1)+'%"></i></div><div class="m"><span>'+used+' colores</span><span>'+(p>=1?'Terminada ✿':p>0?Math.floor(p*100)+'%':'Nueva')+'</span></div>');
