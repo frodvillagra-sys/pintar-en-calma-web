@@ -1367,6 +1367,7 @@ async function tincScene(meta){
   const mk=()=>{const c=document.createElement('canvas');c.width=c.height=S;return c};
   const A=mk(),ax=A.getContext('2d',{willReadFrequently:true});ax.fillStyle=paper;ax.fillRect(0,0,S,S);ax.drawImage(art,...R);
   const Lc=mk(),lx=Lc.getContext('2d',{willReadFrequently:true});lx.imageSmoothingQuality='high';lx.drawImage(lines,...R);
+  const B=mk(),bx=B.getContext('2d',{willReadFrequently:true});bx.filter='blur(4px)';bx.drawImage(A,0,0);const bd=bx.getImageData(0,0,S,S).data;
   const ad=ax.getImageData(0,0,S,S).data,la=lx.getImageData(0,0,S,S).data,N=S*S,ink=new Uint8Array(N);
   // las líneas vienen como trazo claro u oscuro con transparencia: usamos la opacidad
   for(let i=0;i<N;i++)ink[i]=la[i*4+3]>110?1:0;
@@ -1384,7 +1385,7 @@ async function tincScene(meta){
   const P=pal.length,zc=new Int32Array(nz);
   for(let r=0;r<nz;r++){let b=0,bd=1e18;for(let j=0;j<P;j++){const q=LAB[j],d=(q[0]-lab[r*3])**2+(q[1]-lab[r*3+1])**2+(q[2]-lab[r*3+2])**2;if(d<bd){bd=d;b=j}}zc[r]=b}
   const nearC=new Map(),nearest=(r,g,b)=>{const key=r<<16|g<<8|b;let v=nearC.get(key);if(v!==undefined)return v;const l=rgb2lab(r,g,b);let bd=1e18;v=0;for(let j=0;j<P;j++){const q=LAB[j],d=(q[0]-l[0])**2+(q[1]-l[1])**2+(q[2]-l[2])**2;if(d<bd){bd=d;v=j}}nearC.set(key,v);return v};
-  let lbl=new Int32Array(N).fill(-1);for(let r=0;r<nz;r++){const px=Z.C[r].px;if(area[r]<BIG){for(const p of px)lbl[p]=zc[r]}else for(const p of px)lbl[p]=nearest(ad[p*4],ad[p*4+1],ad[p*4+2])}
+  let lbl=new Int32Array(N).fill(-1);for(let r=0;r<nz;r++){const px=Z.C[r].px;if(area[r]<BIG){for(const p of px)lbl[p]=zc[r]}else for(const p of px)lbl[p]=nearest(bd[p*4],bd[p*4+1],bd[p*4+2])}
   for(let pass=0;pass<3;pass++){const L2=lbl.slice(),cnt=new Map();for(let y=1;y<S-1;y++)for(let x=1;x<S-1;x++){const i=y*S+x;if(lbl[i]<0)continue;const r=Z.lab[i];if(area[r]<BIG)continue;let same=0;
       for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if(lbl[i+dy*S+dx]===lbl[i])same++;if(same>=5)continue;cnt.clear();let b=lbl[i],bv=0;
       for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const l=lbl[i+dy*S+dx];if(l<0)continue;const v=(cnt.get(l)||0)+1;cnt.set(l,v);if(v>bv){bv=v;b=l}}L2[i]=b}lbl=L2}
@@ -1396,20 +1397,23 @@ async function tincScene(meta){
   for(let i=0;i<N;i++){const c=inside(i)&&pc[i]>=0?rgb[pc[i]]:pr;fi.data[i*4]=c[0];fi.data[i*4+1]=c[1];fi.data[i*4+2]=c[2];fi.data[i*4+3]=255}fx.putImageData(fi,0,0);
   pal.push(paper);const bgIdx=P;
   const layers=(c,i)=>{c.save();c.imageSmoothingEnabled=false;c.drawImage(F,0,0,S,S);c.restore();
-    if(i){i.save();i.imageSmoothingEnabled=true;i.imageSmoothingQuality='high';i.drawImage(lines,...R);i.restore()}};
+    if(i){i.save();i.imageSmoothingEnabled=true;i.imageSmoothingQuality='high';i.drawImage(lines,...R);
+      if(keepCv){i.globalCompositeOperation='destination-in';i.drawImage(keepCv,0,0,S,S)}i.restore()}};
+  let keepCv=null;const setKeep=k=>{const c=mk(),x=c.getContext('2d'),im=x.createImageData(S,S),d=new Uint32Array(im.data.buffer);
+    for(let y=1;y<S-1;y++)for(let xx=1;xx<S-1;xx++){const p=y*S+xx;if(k[p]||k[p-1]||k[p+1]||k[p-S]||k[p+S])d[p]=0xff000000}x.putImageData(im,0,0);keepCv=c};
   const inkMask=new Uint8Array(N);for(let i=0;i<N;i++)inkMask[i]=la[i*4+3]>140?1:0;
-  return{id:meta.id,name:meta.name,credit:meta.credit,svg:true,master:true,pal,bgIdx,k:P,minA:meta.minA||40,layers,art,R,inkMask,inkC:[38,32,40],
+  return{id:meta.id,name:meta.name,credit:meta.credit,svg:true,master:true,pal,bgIdx,k:P,minA:meta.minA||700,pruneInk:true,vecNoFill:true,setKeep,layers,art,R,inkMask,inkC:[38,32,40],
     drawFlat(c){c.drawImage(F,0,0)},
     vec:(f,i)=>layers(f,i),
     draw(c){c.save();c.fillStyle=paper;c.fillRect(0,0,S,S);c.drawImage(art,...R);c.restore()},
     stats:{zones:nz,P}}}
 
-const TINC_BANK=[["autumn_cabin", "Cabaña de otoño"], ["autumn_fox", "Zorro de otoño"], ["autumn_mushrooms", "Hongos del bosque"], ["autumn_porch", "Porche de otoño"], ["autumn_rain", "Lluvia de otoño"], ["autumn_squirrel", "Ardilla"], ["castle_lake", "Castillo del lago"], ["cauldron", "El caldero"], ["desk", "Escritorio del mago"], ["firebird", "Ave de fuego"], ["fireplace", "Junto al fuego"], ["gallery_bedroom", "El dormitorio"], ["gallery_lilies", "Nenúfares"], ["gallery_pines", "Pinos"], ["gallery_starry", "Noche estrellada"], ["gallery_sunflowers", "Girasoles"], ["gallery_wave", "La gran ola"], ["garden_beehives", "Colmenas"], ["garden_bench", "Banca del jardín"], ["garden_gate", "Portón del jardín"], ["garden_greenhouse", "Invernadero"], ["garden_pond", "Estanque"], ["garden_shed", "Cobertizo"], ["greenhouse", "Invernadero mágico"], ["griffin", "Grifo"], ["jam_bakery", "Panadería"], ["jam_cellar", "Despensa"], ["jam_orchard", "Huerto"], ["jam_picnic", "Picnic"], ["jam_shelves", "Repisas de mermelada"], ["jam_stove", "La cocina"], ["kitsune", "Kitsune"], ["library", "Biblioteca"], ["noel_church", "Iglesia nevada"], ["noel_clock", "Reloj de Navidad"], ["noel_fireplace", "Chimenea navideña"], ["noel_forest", "Bosque nevado"], ["noel_skating", "Patinaje"], ["noel_sleigh", "Trineo"], ["noel_table", "Mesa de Navidad"], ["noel_toys", "Juguetes"], ["noel_tree", "Árbol de Navidad"], ["noel_window", "Ventana navideña"], ["owl_books", "Búho y libros"], ["owlery", "La lechucería"], ["pegasus", "Pegaso"], ["sea_harbour", "Puerto"], ["sea_lighthouse", "Faro"], ["sea_porch", "Terraza junto al mar"], ["sea_reef", "Arrecife"], ["sea_shore", "Orilla"], ["sea_window", "Ventana al mar"], ["tea_bookshop", "Rincón de lectura"], ["tea_brew", "Hora del té"], ["tea_garden", "Té en el jardín"], ["tea_rain", "Té en la lluvia"], ["tea_samovar", "Samovar"], ["tea_shelf", "Repisa de té"], ["travel_kyoto", "Kioto"], ["travel_paris", "París"], ["travel_petersburg", "San Petersburgo"], ["travel_prague", "Praga"], ["travel_santorini", "Santorini"], ["travel_venice", "Venecia"], ["unicorn", "Unicornio"], ["winter_fireplace", "Chimenea de invierno"], ["winter_forest", "Bosque de invierno"], ["winter_kitchen", "Cocina de invierno"], ["winter_market", "Mercado de invierno"], ["winter_village", "Pueblo de invierno"], ["winter_window", "Ventana de invierno"]];
+const TINC_BANK=[["autumn_cabin", "Cabaña de otoño"], ["autumn_fox", "Zorro de otoño"], ["autumn_mushrooms", "Hongos del bosque"], ["autumn_porch", "Porche de otoño"], ["autumn_rain", "Lluvia de otoño"], ["autumn_squirrel", "Ardilla"], ["castle_lake", "Castillo del lago"], ["cauldron", "El caldero"], ["desk", "Escritorio del mago"], ["firebird", "Ave de fuego"], ["fireplace", "Junto al fuego"], ["gallery_bedroom", "El dormitorio"], ["gallery_lilies", "Nenúfares"], ["gallery_pines", "Pinos"], ["gallery_starry", "Noche estrellada"], ["garden_beehives", "Colmenas"], ["garden_bench", "Banca del jardín"], ["garden_gate", "Portón del jardín"], ["garden_greenhouse", "Invernadero"], ["garden_pond", "Estanque"], ["garden_shed", "Cobertizo"], ["greenhouse", "Invernadero mágico"], ["griffin", "Grifo"], ["jam_bakery", "Panadería"], ["jam_cellar", "Despensa"], ["jam_orchard", "Huerto"], ["jam_picnic", "Picnic"], ["jam_shelves", "Repisas de mermelada"], ["jam_stove", "La cocina"], ["kitsune", "Kitsune"], ["library", "Biblioteca"], ["noel_church", "Iglesia nevada"], ["noel_clock", "Reloj de Navidad"], ["noel_fireplace", "Chimenea navideña"], ["noel_forest", "Bosque nevado"], ["noel_skating", "Patinaje"], ["noel_sleigh", "Trineo"], ["noel_table", "Mesa de Navidad"], ["noel_toys", "Juguetes"], ["noel_tree", "Árbol de Navidad"], ["noel_window", "Ventana navideña"], ["owl_books", "Búho y libros"], ["owlery", "La lechucería"], ["pegasus", "Pegaso"], ["sea_harbour", "Puerto"], ["sea_lighthouse", "Faro"], ["sea_porch", "Terraza junto al mar"], ["sea_reef", "Arrecife"], ["sea_shore", "Orilla"], ["sea_window", "Ventana al mar"], ["tea_bookshop", "Rincón de lectura"], ["tea_brew", "Hora del té"], ["tea_garden", "Té en el jardín"], ["tea_rain", "Té en la lluvia"], ["tea_samovar", "Samovar"], ["tea_shelf", "Repisa de té"], ["travel_kyoto", "Kioto"], ["travel_paris", "París"], ["travel_petersburg", "San Petersburgo"], ["travel_prague", "Praga"], ["travel_santorini", "Santorini"], ["travel_venice", "Venecia"], ["unicorn", "Unicornio"], ["winter_fireplace", "Chimenea de invierno"], ["winter_forest", "Bosque de invierno"], ["winter_kitchen", "Cocina de invierno"], ["winter_market", "Mercado de invierno"], ["winter_village", "Pueblo de invierno"], ["winter_window", "Ventana de invierno"]];
 const TINC_BASE='https://raw.githubusercontent.com/bigdevwhale/tincture/HEAD/app/src/main/assets/pages/';
 function tincBank([id,name]){const sc={id:'tc:'+id,name,k:54,remote:true,svg:true,master:true,pal:[],credit:'Tincture (bigdevwhale) · MIT',thumb:TINC_BASE+id+'/art.webp',
   draw(c){if(this._ready)this._s.draw(c)},
   load(){if(this._p)return this._p;return this._p=(async()=>{let q;try{q=await tincScene({id:this.id,name,credit:this.credit,art:TINC_BASE+id+'/art.webp',lines:TINC_BASE+id+'/lines.webp'})}catch(e){this._p=null;throw e}
-    this._s=q;for(const key of ['pal','bgIdx','minA','drawFlat','vec','layers','inkMask','inkC','k'])this[key]=q[key];this._ready=true;return this})()}};return sc}
+    this._s=q;for(const key of ['pal','bgIdx','minA','drawFlat','vec','layers','inkMask','inkC','k','pruneInk','setKeep','vecNoFill'])this[key]=q[key];this._ready=true;return this})()}};return sc}
 SCENES.unshift(...TINC_BANK.map(tincBank));
 /* ===== Láminas desde ilustraciones vectoriales (SVG) =====
    Cada figura del SVG se vuelve trazado exacto: las zonas salen de sus colores (agrupados en una paleta numerada)
@@ -1623,7 +1627,19 @@ function buildScene(sc,dk){
   let dt=distT(reg,W,Hh),mm=maxPer(reg,n,dt);
   {const md=mm.md;({reg,n,rc}=merge(reg,n,rc,(r,a)=>md[r]<3.3||a<df.minA,W,Hh))}
   dt=distT(reg,W,Hh);mm=maxPer(reg,n,dt);
-  return packScene(W,Hh,reg,n,rc,mm,pal,sc.inkMask||null,sc.inkC||null)}
+  let ink=sc.inkMask||null;if(ink&&sc.pruneInk){ink=pruneInk(ink,reg,rc,W,Hh);sc.setKeep&&sc.setKeep(ink)}
+  return packScene(W,Hh,reg,n,rc,mm,pal,ink,sc.inkC||null)}
+// borra la tinta que queda dentro de una sola zona de color (no separa nada): lámina más limpia y menos recargada
+function pruneInk(ink,reg,rc,W,H){const out=new Uint8Array(ink.length),rad=5;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=y*W+x;if(!ink[i])continue;let c0=-1,keep=0;
+    for(let dy=-rad;dy<=rad&&!keep;dy+=1){const yy=y+dy;if(yy<0||yy>=H)continue;for(let dx=-rad;dx<=rad;dx+=1){const xx=x+dx;if(xx<0||xx>=W)continue;const j=yy*W+xx;if(ink[j])continue;const c=rc[reg[j]];if(c0<0)c0=c;else if(c!==c0){keep=1;break}}}
+    if(keep)out[i]=1}
+  // restos sueltos de línea (puntitos) fuera
+  const seen=new Uint8Array(out.length),st=new Int32Array(out.length);
+  for(let i=0;i<out.length;i++){if(!out[i]||seen[i])continue;let h=0,t=0;st[t++]=i;seen[i]=1;
+    while(h<t){const p=st[h++],x=p%W;for(const q of [x>0?p-1:-1,x<W-1?p+1:-1,p-W,p+W])if(q>=0&&q<out.length&&out[q]&&!seen[q]){seen[q]=1;st[t++]=q}}
+    if(t<60)for(let k=0;k<t;k++)out[st[k]]=0}
+  return out}
 function packScene(W,Hh,reg,n,rc,mm,pal,ink,inkC){const N=W*Hh;
   const area=new Int32Array(n);for(let i=0;i<N;i++)area[reg[i]]++;
   const st=new Int32Array(n+1);for(let r=0;r<n;r++)st[r+1]=st[r]+area[r];
@@ -1765,7 +1781,7 @@ function vecLayers(w,h){const sc=Gm&&Gm.sc;if(!sc||!sc.vec)return{};
   const i=document.createElement('canvas');i.width=w;i.height=h;const ic=i.getContext('2d',{willReadFrequently:true});
   const m=[dpr*V.s,0,0,dpr*V.s,dpr*V.x,dpr*V.y];fc.setTransform(...m);ic.setTransform(...m);
   try{sc.vec(fc,ic)}catch(e){return{}}
-  const L={vf:new Uint32Array(fc.getImageData(0,0,w,h).data.buffer),vi:ic.getImageData(0,0,w,h).data};vecCache={sc,w,h,s:V.s,x:V.x,y:V.y,dpr,L};return L}
+  const L={vf:sc.vecNoFill?null:new Uint32Array(fc.getImageData(0,0,w,h).data.buffer),vi:ic.getImageData(0,0,w,h).data};vecCache={sc,w,h,s:V.s,x:V.x,y:V.y,dpr,L};return L}
 function hdStep(){if(!hdJob)return;const j=hdJob,o=j.hd;
   if(o.s!==V.s||o.x!==V.x||o.y!==V.y||o.ver!==hdVer||o.w!==cv.width||o.h!==cv.height){hdJob=null;return}
   const keep=HD;HD=o;const t0=performance.now();while(j.y<o.h&&performance.now()-t0<14){const y1=Math.min(o.h,j.y+24);hdCompute(0,j.y,o.w,y1);j.y=y1}HD=keep;
