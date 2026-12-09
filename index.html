@@ -1345,7 +1345,17 @@ function remoteScene(id,eng,name){const sc={id:'sc'+id,name,k:'6–9',inky:true,
     catch(e){this._p=null;throw e}
     const im=new Image(),u=URL.createObjectURL(blob);im.src=u;await im.decode();URL.revokeObjectURL(u);
     const q=lineArt(im,{id:this.id,name:this.name});this.pal=q.pal;this.bgIdx=q.bgIdx;this.k=q.k;this.minA=q.minA;this.layers=q.layers;this.vec=(f,i)=>q.layers(f,i);this.inkSharp=true;this._draw=q.draw;this._ready=true;return this})()}};return sc}
-SCENES.unshift(...LINE_BANK.map(b=>remoteScene(...b)));
+// Banco: ilustraciones vectoriales de Wikimedia Commons con 40+ colores (medidos); se descargan al abrirlas
+const SVG_BANK=[["Canasta de flores", "1/17/Basket_of_flowers_background-color_withe.svg", 50, "Wikimedia Commons · CC BY-SA 4.0"], ["Conejo", "9/9b/202108_Rabbit.svg", 52], ["Macaco rhesus", "0/0b/202108_Rhesus_monkey.svg", 52], ["Oveja", "2/28/202108_Sheep.svg", 52], ["Codorniz", "6/6f/202205_Japanese_quail.svg", 52], ["Sapo japonés", "3/3a/202112_Japanese_toad.svg", 52], ["Langostino tigre", "5/58/202112_Japanese_tiger_prawn.svg", 52], ["Gobio de río", "f/f6/202603_Rhinogobius_flumineus.svg", 52], ["Avestruz", "0/03/202108_Ostrich.svg", 51], ["Ayu, pez de río", "f/f6/202603_Plecoglossus_altivelis_altivelis.svg", 51], ["Polilla calavera", "6/63/202602_Acherontia_lachesis.svg", 50], ["Serow japonés", "b/b6/202308_Japanese_serow.svg", 50], ["Medaka", "7/75/202204_Japanese_rice_fish.svg", 50], ["Escarabajo dorado", "d/d6/202202_Phelotrupes_auratus.svg", 49], ["Macaco japonés", "0/0b/202308_Japanese_macaque.svg", 48], ["Mosca de las flores", "f/f9/202503_Helophilus_virgatus.svg", 47], ["Pez cabeza de serpiente", "9/9e/202404_Snakehead.svg", 47], ["Hurón", "d/d7/202305_Mustela_putorius_furo.svg", 47], ["Tanuki", "e/e7/202308_Japanese_raccoon_dog.svg", 46], ["Pez globo", "e/ec/202204_Japanese_pufferfish.svg", 46], ["Escarabajo de alfombra", "4/4c/202204_Variegated_carpet_beetle.svg", 46], ["Ciervo sika", "7/74/202308_Japanese_deer.svg", 42], ["Mariposa viajera", "9/9c/202602_Parantica_sita_niphonica.svg", 40], ["Potrillo", "7/7a/202411_Equus_caballus_foal.svg", 39]];
+function bankScene([name,path,k,credit]){const file=path.split('/').pop(),sc={id:'cm:'+file,name,k,remote:true,svg:true,master:true,pal:[],credit:credit||'DBCLS · CC BY 4.0',
+  url:'https://upload.wikimedia.org/wikipedia/commons/'+path,thumb:'https://upload.wikimedia.org/wikipedia/commons/thumb/'+path+'/500px-'+file+'.png',
+  draw(c){if(this._ready)this._s.draw(c)},
+  load(){if(this._p)return this._p;return this._p=(async()=>{let txt;
+    try{const ca=window.caches&&await caches.open('pec-laminas');let r=ca&&await ca.match(this.url);if(!r){r=await fetch(this.url,{mode:'cors'});if(!r.ok)throw new Error('HTTP '+r.status);if(ca)try{await ca.put(this.url,r.clone())}catch(e){}}txt=await r.text()}
+    catch(e){this._p=null;throw e}
+    const q=await svgShaded({id:this.id,name:this.name,credit:this.credit},txt);this._s=q;
+    for(const key of ['pal','bgIdx','minA','drawFlat','vec','shaded'])this[key]=q[key];this._ready=true;return this})()}};return sc}
+SCENES.unshift(...SVG_BANK.map(bankScene));
 /* ===== Láminas desde ilustraciones vectoriales (SVG) =====
    Cada figura del SVG se vuelve trazado exacto: las zonas salen de sus colores (agrupados en una paleta numerada)
    y al hacer zoom se redibuja en vector, así que no se pixela. */
@@ -1436,6 +1446,40 @@ function svgScene(meta,text){
       if(n){sc.inkMask=m;sc.inkC=[30,27,36]}}
     return sc}
   finally{holder.remove()}}
+/* SVG con sombreado real: el navegador dibuja la ilustración completa (degradados, transparencias) y
+   los tonos se agrupan en 40–56 colores; cada franja de tono es una zona. Al hacer zoom se redibuja en vector. */
+async function svgShaded(meta,text){
+  const root=svgSanitize(text);let vw,vh,vb=root.getAttribute('viewBox');
+  if(vb){const v=vb.split(/[\s,]+/).map(parseFloat);vw=v[2];vh=v[3]}else{vw=parseFloat(root.getAttribute('width'))||800;vh=parseFloat(root.getAttribute('height'))||800;root.setAttribute('viewBox',`0 0 ${vw} ${vh}`)}
+  if(!(vw>0&&vh>0))throw new Error('SVG sin tamaño');
+  root.setAttribute('width',vw);root.setAttribute('height',vh);root.setAttribute('preserveAspectRatio','none');
+  const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(root)],{type:'image/svg+xml'}));
+  const img=new Image();img.src=url;try{await img.decode()}catch(e){URL.revokeObjectURL(url);throw new Error('No pude dibujar el SVG')}
+  const pad=S*0.02,k=(S-2*pad)/Math.max(vw,vh),R=[(S-vw*k)/2,(S-vh*k)/2,vw*k,vh*k],paper='#fdfcf8';
+  const art=c=>{c.save();c.fillStyle=paper;c.fillRect(0,0,S,S);c.drawImage(img,...R);c.restore()};
+  // paleta por k-means en LAB sobre la imagen real
+  const c0=document.createElement('canvas');c0.width=c0.height=480;const x0=c0.getContext('2d',{willReadFrequently:true});x0.scale(480/S,480/S);art(x0);
+  const d0=x0.getImageData(0,0,480,480).data,smp=[];
+  for(let i=0;i<d0.length;i+=4){const r=d0[i],g=d0[i+1],b=d0[i+2];if(Math.abs(r-253)+Math.abs(g-252)+Math.abs(b-248)<10)continue;if(((i>>2)*2654435761>>>0)%3)continue;smp.push(rgb2lab(r,g,b))}
+  const want=meta.k||52,C=labKmeans(smp,want,11);
+  const ord=C.map((q,j)=>[q[0],j]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]),LAB=ord.map(j=>C[j]);
+  const pal=LAB.map(q=>'#'+lab2rgb(q).map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,'0')).join(''));
+  const seen=new Set();for(let i=0;i<pal.length;i++){let h=pal[i];while(seen.has(h)||h===paper){const v=parseInt(h.slice(1),16)^1;h='#'+v.toString(16).padStart(6,'0')}seen.add(h);pal[i]=h}
+  const bgIdx=pal.length;pal.push(paper);const P=pal.length,rgbP=pal.map(hex2rgb),labP=[...LAB,rgb2lab(253,252,248)];
+  const near=new Map(),nearest=v=>{let b=near.get(v);if(b!==undefined)return b;const l=rgb2lab(v&255,v>>8&255,v>>16&255);let bd=1e18;b=0;
+    for(let j=0;j<P;j++){const q=labP[j],dd=(q[0]-l[0])**2+(q[1]-l[1])**2+(q[2]-l[2])**2;if(dd<bd){bd=dd;b=j}}near.set(v,b);return b};
+  const sc={id:meta.id,name:meta.name,credit:meta.credit,svg:true,master:true,shaded:true,pal,bgIdx,k:P-1,minA:meta.minA||70,
+    draw(c){art(c)},
+    drawFlat(c){art(c);const W=c.canvas.width,H=c.canvas.height,id=c.getImageData(0,0,W,H),d=new Uint32Array(id.data.buffer),N=W*H;
+      let L=new Uint8Array(N);for(let i=0;i<N;i++)L[i]=nearest(d[i]&0xffffff);
+      // filtro de mayoría 3x3: quita el ruido de los bordes suavizados
+      for(let pass=0;pass<2;pass++){const L2=L.slice(),cnt=new Uint16Array(P);
+        for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=y*W+x,me=L[i];let same=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)if(L[i+dy*W+dx]===me)same++;
+          if(same>=4)continue;let b=me,bv=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const l=L[i+dy*W+dx];cnt[l]++;if(cnt[l]>bv){bv=cnt[l];b=l}}
+          for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)cnt[L[i+dy*W+dx]]=0;L2[i]=b}L=L2}
+      for(let i=0;i<N;i++){const q=rgbP[L[i]];d[i]=(255<<24|q[2]<<16|q[1]<<8|q[0])>>>0}c.putImageData(id,0,0)},
+    vec(fc,ic){art(fc)}};
+  return sc}
 function rgb2lab(r,g,b){const f=v=>{v/=255;return v>0.04045?((v+0.055)/1.055)**2.4:v/12.92},R=f(r),G=f(g),B=f(b);
   let x=(R*0.4124+G*0.3576+B*0.1805)/0.95047,y=R*0.2126+G*0.7152+B*0.0722,z=(R*0.0193+G*0.1192+B*0.9505)/1.08883;
   const h=t=>t>0.008856?Math.cbrt(t):7.787*t+16/116;x=h(x);y=h(y);z=h(z);return[116*y-16,500*(x-y),200*(y-z)]}
@@ -1805,10 +1849,11 @@ function renderGallery(){const grid=$('grid'),mg=$('mgrid'),ug=$('ugrid');grid.i
     const b=document.createElement('button');b.className='card';const tc=document.createElement('canvas');tc.width=tc.height=400;const c=tc.getContext('2d');
     const p=getProg(sc.id,dk),paint=()=>{c.save();c.scale(400/S,400/S);sc.draw(c);c.restore();if(p<1){c.fillStyle='rgba(255,253,248,'+(0.62*(1-p)+0.1)+')';c.fillRect(0,0,400,400)}};
     if(sc.user&&!sc._show){c.save();c.scale(400/S,400/S);c.drawImage(sc._img,0,0,S,S);c.restore();if(p<1){c.fillStyle='rgba(255,253,248,'+(0.62*(1-p)+0.1)+')';c.fillRect(0,0,400,400)}}
+    else if(sc.remote&&!sc._ready&&sc.thumb){c.fillStyle='#fdfcf8';c.fillRect(0,0,400,400);const ti=new Image();ti.crossOrigin='anonymous';ti.onload=()=>{const r=Math.min(384/ti.width,384/ti.height),w=ti.width*r,h=ti.height*r;c.drawImage(ti,(400-w)/2,(400-h)/2,w,h);if(p<1){c.fillStyle='rgba(255,253,248,'+(0.62*(1-p)+0.1)+')';c.fillRect(0,0,400,400)}};ti.src=sc.thumb}
     else if(sc.remote&&!sc._ready){c.fillStyle='#ece6da';c.fillRect(0,0,400,400);c.fillStyle='#9a93aa';c.font='600 22px system-ui';c.textAlign='center';c.fillText('Descargando…',200,205);lazyQ.push(()=>sc.load().then(()=>{c.clearRect(0,0,400,400);paint();const m=b.querySelector('.m span');if(m)m.textContent=sc.k+' colores'}).catch(()=>{c.fillStyle='#ece6da';c.fillRect(0,0,400,400);c.fillStyle='#9a93aa';c.fillText('Sin conexión',200,205)}))}
     else if(sc.lazy&&!sc._cv){c.fillStyle='#ece6da';c.fillRect(0,0,400,400);c.fillStyle='#9a93aa';c.font='600 22px system-ui';c.textAlign='center';c.fillText('Preparando…',200,205);lazyQ.push(paint)}else paint();
     const used=sc.k||sc.used;
-    b.appendChild(tc);b.insertAdjacentHTML('beforeend','<div class="t">'+esc(sc.name)+'</div><div class="bar"><i style="width:'+(p*100).toFixed(1)+'%"></i></div><div class="m"><span>'+used+' colores</span><span>'+(p>=1?'Terminada ✿':p>0?Math.floor(p*100)+'%':'Nueva')+'</span></div>');
+    b.appendChild(tc);b.insertAdjacentHTML('beforeend','<div class="t">'+esc(sc.name)+'</div>'+(sc.credit?'<div class="m" style="opacity:.7">'+esc(sc.credit)+'</div>':'')+'<div class="bar"><i style="width:'+(p*100).toFixed(1)+'%"></i></div><div class="m"><span>'+used+' colores</span><span>'+(p>=1?'Terminada ✿':p>0?Math.floor(p*100)+'%':'Nueva')+'</span></div>');
     b.onclick=()=>openScene(i);if(sc.user){const d=document.createElement('span');d.className='del';d.textContent='×';d.title='Borrar';d.onclick=e=>{e.stopPropagation();delUserScene(sc)};b.appendChild(d);ug.appendChild(b)}else grid.appendChild(b)});setTimeout(runLazy,60)}
 $('pal').addEventListener('wheel',e=>{if(Math.abs(e.deltaY)>Math.abs(e.deltaX)){$('pal').scrollLeft+=e.deltaY;e.preventDefault()}},{passive:false});
 document.querySelectorAll('#diffSeg button').forEach(b=>b.onclick=()=>{diff=b.dataset.d;try{localStorage.setItem('pec:diff',diff)}catch(e){}renderGallery()});
